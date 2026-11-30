@@ -934,34 +934,32 @@ struct RouteControlCard: View {
             }
 
             if isRouteRunning {
-                VStack(spacing: 10) {
+                HStack(spacing: 8) {
+                    Button(role: .destructive, action: onStop) {
+                        Text("停止")
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .nativeSecondaryButton(tint: .red, controlSize: .regular)
+                    .disabled(isBusy)
+
+                    Button(action: onTogglePause) {
+                        Text(isRoutePaused ? "继续" : "暂停")
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .nativeSecondaryButton(controlSize: .regular)
+
                     Button(action: {}) {
-                        Label(isRoutePaused ? "导航已暂停" : "正在模拟导航", systemImage: isRoutePaused ? "pause.circle.fill" : "location.north.fill")
-                            .font(.headline.weight(.semibold))
+                        Label(isRoutePaused ? "已暂停" : "正在导航", systemImage: isRoutePaused ? "pause.circle.fill" : "location.north.fill")
+                            .font(.subheadline.weight(.semibold))
                             .lineLimit(1)
                             .frame(maxWidth: .infinity)
                     }
-                    .nativePrimaryButton(tint: isRoutePaused ? .orange : .green, controlSize: .large)
+                    .nativePrimaryButton(tint: isRoutePaused ? .orange : .green, controlSize: .regular)
                     .allowsHitTesting(false)
-
-                    HStack(spacing: 10) {
-                        Button(role: .destructive, action: onStop) {
-                            Label("停止导航", systemImage: "stop.fill")
-                                .font(.subheadline.weight(.semibold))
-                                .lineLimit(1)
-                                .frame(maxWidth: .infinity)
-                        }
-                        .nativeSecondaryButton(tint: .red, controlSize: .large)
-                        .disabled(isBusy)
-
-                        Button(action: onTogglePause) {
-                            Label(isRoutePaused ? "继续导航" : "暂停导航", systemImage: isRoutePaused ? "play.fill" : "pause.fill")
-                                .font(.subheadline.weight(.semibold))
-                                .lineLimit(1)
-                                .frame(maxWidth: .infinity)
-                        }
-                        .nativeSecondaryButton(controlSize: .large)
-                    }
                 }
             } else {
                 HStack(spacing: 10) {
