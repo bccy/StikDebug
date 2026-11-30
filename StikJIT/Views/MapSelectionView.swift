@@ -30,26 +30,9 @@ private final class ResendFailureCounter {
     var reconnectInProgress = false
 }
 
-struct RouteSearchSelection {
+private struct RouteSearchSelection {
     let title: String
     let coordinate: CLLocationCoordinate2D
-}
-
-func parseCoordinateInput(_ text: String) -> CLLocationCoordinate2D? {
-    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty else { return nil }
-    let normalized = trimmed
-        .replacingOccurrences(of: "，", with: ",")
-        .replacingOccurrences(of: " ", with: ",")
-    let parts = normalized.split(separator: ",").filter { !$0.isEmpty }
-    guard parts.count == 2,
-          let lat = Double(parts[0]),
-          let lon = Double(parts[1]),
-          (-90.0...90.0).contains(lat),
-          (-180.0...180.0).contains(lon) else {
-        return nil
-    }
-    return CLLocationCoordinate2D(latitude: lat, longitude: lon)
 }
 
 private enum RouteSearchField {
@@ -671,15 +654,18 @@ struct LocationSimulationView: View {
     private static let activeSimulationLatitudeKey = "activeSimulationLatitude"
     private static let activeSimulationLongitudeKey = "activeSimulationLongitude"
 
-    @ObservedObject var coordinator: LocationTabCoordinator
+    @Binding var showBookmarks: Bool
     @Binding var showRouteSearch: Bool
+    @Binding var searchRequested: Bool
 
     init(
-        coordinator: LocationTabCoordinator,
-        showRouteSearch: Binding<Bool> = .constant(false)
+        showBookmarks: Binding<Bool>,
+        showRouteSearch: Binding<Bool>,
+        searchRequested: Binding<Bool> = .constant(false)
     ) {
-        _coordinator = ObservedObject(wrappedValue: coordinator)
+        _showBookmarks = showBookmarks
         _showRouteSearch = showRouteSearch
+        _searchRequested = searchRequested
     }
 
     @Environment(\.scenePhase) private var scenePhase
@@ -738,7 +724,8 @@ struct LocationSimulationView: View {
     @State private var showReadinessSheet = false
     @State private var isRefreshingReadiness = false
 
-    // Bookmarks (backed by shared coordinator)
+    // Bookmarks
+    @State private var bookmarks: [LocationBookmark] = []
     @State private var showSaveBookmark = false
     @State private var newBookmarkName = ""
 
@@ -819,13 +806,26 @@ struct LocationSimulationView: View {
     }
 
     private var parsedSearchCoordinate: CLLocationCoordinate2D? {
-        parseCoordinateInput(searchText)
+        let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let normalized = trimmed
+            .replacingOccurrences(of: "，", with: ",")
+            .replacingOccurrences(of: " ", with: ",")
+        let parts = normalized.split(separator: ",").filter { !$0.isEmpty }
+        guard parts.count == 2,
+              let lat = Double(parts[0]),
+              let lon = Double(parts[1]),
+              (-90.0...90.0).contains(lat),
+              (-180.0...180.0).contains(lon) else {
+            return nil
+        }
+        return CLLocationCoordinate2D(latitude: lat, longitude: lon)
     }
 
     private var matchingBookmarkIndex: Int? {
         guard let coord = coordinate else { return nil }
         let target = CLLocation(latitude: coord.latitude, longitude: coord.longitude)
-        return coordinator.bookmarks.firstIndex { bookmark in
+        return bookmarks.firstIndex { bookmark in
             CLLocation(latitude: bookmark.latitude, longitude: bookmark.longitude)
                 .distance(from: target) < 15
         }
@@ -1145,6 +1145,12 @@ struct LocationSimulationView: View {
                 cellularNetworkWarningOverlay
                     .presentationBackground(.clear)
             }
+            .sheet(isPresented: $showBookmarks) {
+                bookmarksSheet
+            }
+            .onChange(of: bookmarks) { _, _ in
+                saveBookmarks()
+            }
             .sheet(isPresented: $showRouteSearch) {
                 routeSearchSheet
             }
@@ -1152,26 +1158,24 @@ struct LocationSimulationView: View {
                 readinessSheet
             }
             .onAppear {
+                loadBookmarks()
                 restoreActiveSimulationState()
                 headingProvider.start()
                 refreshReadinessStatus()
-                coordinator.currentUserLocation = currentUserLocationForRoute
-                consumeCoordinatorPendingActions()
                 // 预热真实定位缓存:主动请求一次定位,确保停止模拟后能立即回位
                 if simulatedCoordinate == nil {
                     currentLocationProvider.requestCurrentLocation { location in
                         if let location {
                             lastRealLocation = location.coordinate
-                            coordinator.currentUserLocation = currentUserLocationForRoute
                         }
                     }
                 }
             }
-            .onChange(of: coordinator.pendingSelection) { _, _ in
-                consumeCoordinatorPendingActions()
-            }
-            .onChange(of: coordinator.pendingRouteRequest) { _, _ in
-                consumeCoordinatorPendingActions()
+            .onChange(of: searchRequested) { _, requested in
+                if requested {
+                    searchFieldFocused = true
+                    searchRequested = false
+                }
             }
             .onChange(of: scenePhase) { _, newPhase in
                 if newPhase == .active {
@@ -1181,8 +1185,18 @@ struct LocationSimulationView: View {
                 }
             }
             .onDisappear {
-                // 切换底部 Tab 时仅暂停罗盘更新，不中断正在进行的模拟或路线导航
                 headingProvider.stop()
+                routeLoadTask?.cancel()
+                routeLoadTask = nil
+                routeSpeedPrefetchTask?.cancel()
+                resetRouteSpeedPrefetchState()
+                if isRouteRunning {
+                    cancelRoutePlayback(resetMarker: false)
+                }
+                if backgroundTaskID != .invalid {
+                    BackgroundLocationManager.shared.requestStop()
+                }
+                endBackgroundTask()
             }
     }
 
@@ -1213,7 +1227,6 @@ struct LocationSimulationView: View {
                             return
                         }
                         lastRealLocation = newSnapshot.coordinate
-                        coordinator.currentUserLocation = gcjLocation
                         // 刚停止模拟:GPS 重新定位到的新真实位置到达后,自动补正地图并居中蓝点
                         if isPendingRealLocationRecenter {
                             isPendingRealLocationRecenter = false
@@ -1394,20 +1407,20 @@ struct LocationSimulationView: View {
         }
     }
 
-    private func consumeCoordinatorPendingActions() {
-        if let pending = coordinator.pendingSelection {
-            coordinator.pendingSelection = nil
-            applySelection(pending.coordinate, title: pending.title, subtitle: pending.subtitle)
+    private var bookmarksSheet: some View {
+        BookmarksView(bookmarks: $bookmarks) { bookmark in
+            applySelection(
+                bookmark.coordinate,
+                title: bookmark.name,
+                subtitle: String(format: "%.6f, %.6f", bookmark.latitude, bookmark.longitude)
+            )
+            showBookmarks = false
+        } onDelete: { offsets in
+            bookmarks.remove(atOffsets: offsets)
+            saveBookmarks()
         }
-        if let routeReq = coordinator.pendingRouteRequest {
-            coordinator.pendingRouteRequest = nil
-            isDrawingManualRoute = false
-            isManualRoute = false
-            selectedTravelMode = routeReq.mode
-            routeStartSelection = routeReq.start
-            routeEndSelection = routeReq.end
-            refreshRoute()
-        }
+        .presentationDetents([.height(bookmarksSheetHeight)])
+        .presentationDragIndicator(.visible)
     }
 
     private var readinessSheet: some View {
@@ -1448,18 +1461,25 @@ struct LocationSimulationView: View {
         }
     }
 
+    private var bookmarksSheetHeight: CGFloat {
+        let rowHeight: CGFloat = 60
+        let headerHeight: CGFloat = 120
+        let maxHeight = availableScreenHeight() * 0.92
+        let contentHeight = bookmarks.isEmpty
+            ? 220
+            : CGFloat(bookmarks.count) * rowHeight + headerHeight
+        return min(contentHeight, maxHeight)
+    }
+
     private var routeSearchSheet: some View {
         RouteSearchSheet(
             initialStart: routeStartSelection,
             initialEnd: routeEndSelection,
-            initialTravelMode: selectedTravelMode,
             currentUserLocation: currentUserLocationForRoute,
-            bookmarks: coordinator.bookmarks,
-            isEmbeddedInTab: false
-        ) { startSelection, endSelection, mode in
+            bookmarks: bookmarks
+        ) { startSelection, endSelection in
             isDrawingManualRoute = false
             isManualRoute = false
-            selectedTravelMode = mode
             routeStartSelection = startSelection
             routeEndSelection = endSelection
             refreshRoute()
@@ -1478,9 +1498,28 @@ struct LocationSimulationView: View {
         return nil
     }
 
+    private func loadBookmarks() {
+        guard let data = UserDefaults.standard.data(forKey: "locationBookmarks"),
+              let decoded = try? JSONDecoder().decode([LocationBookmark].self, from: data) else { return }
+        bookmarks = decoded
+    }
+
+    private func saveBookmarks() {
+        if let data = try? JSONEncoder().encode(bookmarks) {
+            UserDefaults.standard.set(data, forKey: "locationBookmarks")
+        }
+    }
+
     private func addBookmark() {
         guard let coord = coordinate else { return }
-        coordinator.addBookmark(name: newBookmarkName, coordinate: coord)
+        let name = newBookmarkName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let bookmark = LocationBookmark(
+            name: name.isEmpty ? String(format: "%.4f, %.4f", coord.latitude, coord.longitude) : name,
+            latitude: coord.latitude,
+            longitude: coord.longitude
+        )
+        bookmarks.append(bookmark)
+        saveBookmarks()
         newBookmarkName = ""
     }
 
@@ -1695,7 +1734,8 @@ struct LocationSimulationView: View {
                 onToggleBookmark: {
                     playButtonHaptic()
                     if let idx = matchingBookmarkIndex {
-                        coordinator.removeBookmarks(at: IndexSet(integer: idx))
+                        bookmarks.remove(at: idx)
+                        saveBookmarks()
                     } else {
                         newBookmarkName = selectedPlaceTitle
                         showSaveBookmark = true
@@ -2549,15 +2589,14 @@ struct LocationSimulationView: View {
     }
 }
 
-struct RouteSearchSheet: View {
+private struct RouteSearchSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     let initialStart: RouteSearchSelection?
     let initialEnd: RouteSearchSelection?
     let currentUserLocation: CLLocationCoordinate2D?
     let bookmarks: [LocationBookmark]
-    let isEmbeddedInTab: Bool
-    let onApply: (RouteSearchSelection, RouteSearchSelection, RouteTravelMode) -> Void
+    let onApply: (RouteSearchSelection, RouteSearchSelection) -> Void
 
     @StateObject private var startCompleter = LocationSearchCompleter()
     @StateObject private var endCompleter = LocationSearchCompleter()
@@ -2565,7 +2604,6 @@ struct RouteSearchSheet: View {
     @State private var endQuery: String
     @State private var startSelection: RouteSearchSelection?
     @State private var endSelection: RouteSearchSelection?
-    @State private var travelMode: RouteTravelMode
     @State private var isResolvingSelection = false
     @State private var errorMessage: String?
     @FocusState private var focusedField: RouteSearchField?
@@ -2576,23 +2614,19 @@ struct RouteSearchSheet: View {
     init(
         initialStart: RouteSearchSelection?,
         initialEnd: RouteSearchSelection?,
-        initialTravelMode: RouteTravelMode = .walking,
         currentUserLocation: CLLocationCoordinate2D? = nil,
         bookmarks: [LocationBookmark] = [],
-        isEmbeddedInTab: Bool = false,
-        onApply: @escaping (RouteSearchSelection, RouteSearchSelection, RouteTravelMode) -> Void
+        onApply: @escaping (RouteSearchSelection, RouteSearchSelection) -> Void
     ) {
         self.initialStart = initialStart
         self.initialEnd = initialEnd
         self.currentUserLocation = currentUserLocation
         self.bookmarks = bookmarks
-        self.isEmbeddedInTab = isEmbeddedInTab
         self.onApply = onApply
         _startQuery = State(initialValue: initialStart?.title ?? "")
         _endQuery = State(initialValue: initialEnd?.title ?? "")
         _startSelection = State(initialValue: initialStart)
         _endSelection = State(initialValue: initialEnd)
-        _travelMode = State(initialValue: initialTravelMode)
     }
 
     private var activeResults: [MKLocalSearchCompletion] {
@@ -2611,12 +2645,10 @@ struct RouteSearchSheet: View {
     }
 
     var body: some View {
-        let baseNav = NavigationStack {
+        NavigationStack {
             // 内容包在 ScrollView:可滚动内容不会触发键盘顶全屏
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    TravelModeSegmentedPicker(selection: $travelMode, isCompact: true)
-
                     routeField(
                         title: "起点",
                         icon: "circle.fill",
@@ -2678,53 +2710,37 @@ struct RouteSearchSheet: View {
                                 }
                             }
                         }
-                        .frame(maxHeight: isEmbeddedInTab ? 360 : 260)
+                        .frame(maxHeight: 260)
                     } else {
                         Text("搜索起点和终点来生成路线。")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
-                    }
-
-                    if isEmbeddedInTab {
-                        Button {
-                            guard let startSelection, let endSelection else { return }
-                            focusedField = nil
-                            onApply(startSelection, endSelection, travelMode)
-                        } label: {
-                            Label("规划并预览路线", systemImage: travelMode.icon)
-                                .font(.headline.weight(.semibold))
-                                .lineLimit(1)
-                                .frame(maxWidth: .infinity)
-                        }
-                        .nativePrimaryButton(tint: .blue, controlSize: .large)
-                        .disabled(!canApply)
-                        .padding(.top, 4)
                     }
                 }
                 .padding(16)
             }
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle("模拟路线")
-            .navigationBarTitleDisplayMode(isEmbeddedInTab ? .large : .inline)
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                if !isEmbeddedInTab {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("取消") {
-                            dismiss()
-                        }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") {
+                        dismiss()
                     }
+                }
 
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("使用路线") {
-                            guard let startSelection, let endSelection else { return }
-                            onApply(startSelection, endSelection, travelMode)
-                            dismiss()
-                        }
-                        .disabled(!canApply)
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("使用路线") {
+                        guard let startSelection, let endSelection else { return }
+                        onApply(startSelection, endSelection)
+                        dismiss()
                     }
+                    .disabled(!canApply)
                 }
             }
         }
+        // 高度随内容自适应(搜索结果显示时变高),最多 92%
+        .presentationDetents([.height(sheetHeight)])
         .sheet(isPresented: $showBookmarkPicker) {
             bookmarkPickerSheet
         }
@@ -2742,20 +2758,11 @@ struct RouteSearchSheet: View {
             keyboardHeight = 0
         }
         .onAppear {
-            if !isEmbeddedInTab {
-                if startSelection == nil {
-                    focusedField = .start
-                } else if endSelection == nil {
-                    focusedField = .end
-                }
+            if startSelection == nil {
+                focusedField = .start
+            } else if endSelection == nil {
+                focusedField = .end
             }
-        }
-
-        if isEmbeddedInTab {
-            baseNav
-        } else {
-            baseNav
-                .presentationDetents([.height(sheetHeight)])
         }
     }
 
@@ -3042,7 +3049,7 @@ struct BookmarksView: View {
                 }
             }
             .navigationTitle("收藏")
-            .navigationBarTitleDisplayMode(.large)
+            .navigationBarTitleDisplayMode(.inline)
             .alert("编辑收藏", isPresented: isEditorPresented) {
                 TextField("地址名称", text: $nameText)
                 Button("保存") { saveEdit() }
