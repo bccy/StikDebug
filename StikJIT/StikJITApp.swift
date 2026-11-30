@@ -107,7 +107,7 @@ func startTunnelInBackground(showErrorUI: Bool = true) {
             vpnSemaphore.wait()
 
             if !didConnectVPN {
-                LogManager.shared.addErrorLog("内置 VPN 未连接，继续尝试设备隧道")
+                LogManager.shared.addErrorLog("回环不可达且内置 VPN 未连接，继续尝试设备隧道")
             }
 
             try JITEnableContext.shared.startTunnel()

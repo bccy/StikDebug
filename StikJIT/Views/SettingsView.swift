@@ -34,11 +34,11 @@ struct SettingsView: View {
         case .disconnecting:
             return "断开中"
         case .disconnected:
-            return "未连接"
+            return builtInVPN.isLoopbackReachable ? "已连通（外部回环）" : "未连接"
         case .invalid:
-            return "未配置"
+            return builtInVPN.isLoopbackReachable ? "已连通（外部回环）" : "未配置"
         @unknown default:
-            return "未知"
+            return builtInVPN.isLoopbackReachable ? "已连通（外部回环）" : "未知"
         }
     }
 
@@ -99,6 +99,15 @@ struct SettingsView: View {
                             builtInVPN.stop()
                         } label: {
                             Label("断开定位服务", systemImage: "lock.slash")
+                        }
+                    } else if builtInVPN.isLoopbackReachable {
+                        Text("已检测到本机回环可用，无需启动内置 VPN。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Button {
+                            Task { _ = await builtInVPN.refreshStatus() }
+                        } label: {
+                            Label("重新检测回环", systemImage: "arrow.clockwise")
                         }
                     } else {
                         Button {

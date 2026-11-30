@@ -1545,13 +1545,17 @@ struct LocationSimulationView: View {
     }
 
     private func ensureLocationServiceConnected() async -> Bool {
-        let status = await BuiltInVPNManager.shared.refreshStatus()
+        if await BuiltInVPNManager.shared.checkLoopbackReachable() {
+            return true
+        }
+
+        let status = await BuiltInVPNManager.shared.refreshStatus(probeLoopback: false)
         if status == .connected {
             return true
         }
 
         alertTitle = "定位服务未连接"
-        alertMessage = "虚拟定位服务当前未连接，请先在设置中连接定位服务后再开始模拟。"
+        alertMessage = "虚拟定位服务当前未连接且回环不可达，请先在设置中连接定位服务或开启外部回环后再开始模拟。"
         showAlert = true
         return false
     }
