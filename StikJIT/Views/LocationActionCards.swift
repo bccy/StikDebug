@@ -865,8 +865,6 @@ struct RouteControlCard: View {
     let statusText: String
     let summaryText: String?
     let isLoadingRoute: Bool
-    let isPrefetchingSpeeds: Bool
-    let speedPrefetchProgress: Double
     let hasActiveSimulation: Bool
     let isRouteRunning: Bool
     let isRoutePaused: Bool
@@ -889,7 +887,7 @@ struct RouteControlCard: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(isManualRoute ? "自定义\(travelMode.title)路线" : "\(travelMode.title)路线")
                         .font(.headline.weight(.semibold))
-                    if let summaryText, !isLoadingRoute, !isPrefetchingSpeeds {
+                    if let summaryText, !isLoadingRoute {
                         Text(summaryText)
                             .font(.caption.monospaced())
                             .foregroundStyle(.secondary)
@@ -921,9 +919,6 @@ struct RouteControlCard: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-            } else if isPrefetchingSpeeds {
-                ProgressView(value: speedPrefetchProgress)
-                    .progressViewStyle(.linear)
             }
 
             if !isRouteRunning && !isBusy {

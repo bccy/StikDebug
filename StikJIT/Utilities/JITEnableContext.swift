@@ -6,7 +6,20 @@
 //
 
 import Foundation
+#if !targetEnvironment(simulator)
 import idevice
+#endif
+
+#if targetEnvironment(simulator)
+final class JITEnableContext {
+    static let shared = JITEnableContext()
+    var adapterHandle: OpaquePointer? { nil }
+    var handshakeHandle: OpaquePointer? { nil }
+    private init() {}
+    func startTunnel() throws {}
+    func ensureTunnel() throws {}
+}
+#else
 
 final class JITEnableContext {
     static let shared = JITEnableContext()
@@ -229,3 +242,4 @@ final class JITEnableContext {
         }
     }
 }
+#endif

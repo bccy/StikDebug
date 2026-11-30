@@ -6,9 +6,21 @@
 //
 
 import Foundation
+#if !targetEnvironment(simulator)
 import idevice
+#endif
 
 // MARK: - Location Simulation
+
+#if targetEnvironment(simulator)
+func simulate_location(_ deviceIP: String, _ latitude: Double, _ longitude: Double, _ pairingFile: String) -> Int32 {
+    return 0
+}
+
+func clear_simulated_location() -> Int32 {
+    return 0
+}
+#else
 
 private enum LocationSimulationStatus {
     static let ok: Int32 = 0
@@ -152,3 +164,4 @@ func clear_simulated_location() -> Int32 {
 
     return LocationSimulationStatus.ok
 }
+#endif

@@ -9,6 +9,7 @@
 
 import Foundation
 import CoreLocation
+import CryptoKit
 import MapKit
 
 enum RouteTravelMode: String, CaseIterable, Identifiable {
@@ -60,12 +61,33 @@ enum RouteTravelMode: String, CaseIterable, Identifiable {
 }
 
 enum AmapRouteService {
-    // 高德 Web 服务 Key(用户自备,可在高德开放平台申请)
+    // 高德 Web 服务 Key 与数字签名私钥(用户自备,可在高德开放平台申请)
     private static let apiKey = "813fae382adc447ef9ee9f08d95950f4"
+    private static let signingSecret = "8f5e6985e4e5998adeab39d42fe19af8"
 
     private static let drivingEndpoint = "https://restapi.amap.com/v3/direction/driving"
     private static let walkingEndpoint = "https://restapi.amap.com/v3/direction/walking"
     private static let cyclingEndpoint = "https://restapi.amap.com/v4/direction/bicycling"
+
+    private static func formatCoordinate(_ coordinate: CLLocationCoordinate2D) -> String {
+        String(format: "%.6f,%.6f", coordinate.longitude, coordinate.latitude)
+    }
+
+    /// 按高德 Web 服务数字签名规范：参数按 key 升序拼接 + 私钥后取小写 MD5
+    private static func signedQueryItems(from params: [String: String]) -> [URLQueryItem] {
+        var allParams = params
+        allParams["key"] = apiKey
+        let sortedKeys = allParams.keys.sorted()
+        let rawPayload = sortedKeys
+            .map { "\($0)=\(allParams[$0] ?? "")" }
+            .joined(separator: "&") + signingSecret
+        let digest = Insecure.MD5.hash(data: Data(rawPayload.utf8))
+        let signature = digest.map { String(format: "%02x", $0) }.joined()
+
+        var items = sortedKeys.map { URLQueryItem(name: $0, value: allParams[$0]) }
+        items.append(URLQueryItem(name: "sig", value: signature))
+        return items
+    }
 
     struct Step {
         let distance: CLLocationDistance
@@ -112,22 +134,21 @@ enum AmapRouteService {
         includeStrategy: Bool
     ) async throws -> Route {
         var components = URLComponents(string: endpoint)!
-        var queryItems = [
-            URLQueryItem(name: "key", value: apiKey),
-            URLQueryItem(name: "origin", value: "\(start.longitude),\(start.latitude)"),
-            URLQueryItem(name: "destination", value: "\(end.longitude),\(end.latitude)")
+        var params: [String: String] = [
+            "origin": formatCoordinate(start),
+            "destination": formatCoordinate(end)
         ]
         if includeStrategy {
-            queryItems.append(URLQueryItem(name: "extensions", value: "all"))
-            queryItems.append(URLQueryItem(name: "strategy", value: "0"))
+            params["extensions"] = "all"
+            params["strategy"] = "0"
         }
-        components.queryItems = queryItems
+        components.queryItems = signedQueryItems(from: params)
         guard let url = components.url else {
             throw NSError(domain: "AmapRoute", code: -1, userInfo: [NSLocalizedDescriptionKey: "无法构造高德请求。"])
         }
 
         var request = URLRequest(url: url)
-        request.timeoutInterval = 15
+        request.timeoutInterval = 4
         let (data, response) = try await URLSession.shared.data(for: request)
 
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
@@ -153,17 +174,16 @@ enum AmapRouteService {
         to end: CLLocationCoordinate2D
     ) async throws -> Route {
         var components = URLComponents(string: cyclingEndpoint)!
-        components.queryItems = [
-            URLQueryItem(name: "key", value: apiKey),
-            URLQueryItem(name: "origin", value: "\(start.longitude),\(start.latitude)"),
-            URLQueryItem(name: "destination", value: "\(end.longitude),\(end.latitude)")
-        ]
+        components.queryItems = signedQueryItems(from: [
+            "origin": formatCoordinate(start),
+            "destination": formatCoordinate(end)
+        ])
         guard let url = components.url else {
             throw NSError(domain: "AmapRoute", code: -1, userInfo: [NSLocalizedDescriptionKey: "无法构造高德骑行请求。"])
         }
 
         var request = URLRequest(url: url)
-        request.timeoutInterval = 15
+        request.timeoutInterval = 4
         let (data, response) = try await URLSession.shared.data(for: request)
 
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {

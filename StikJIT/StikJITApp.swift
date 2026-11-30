@@ -6,7 +6,9 @@
 //
 
 import SwiftUI
+#if !targetEnvironment(simulator)
 import idevice
+#endif
 
 // Register default settings before the app starts
 private func registerDefaults() {
@@ -69,12 +71,16 @@ struct HeartbeatApp: App {
 // MARK: - Tunnel Helpers
 
 func isPairing() -> Bool {
+#if targetEnvironment(simulator)
+    return true
+#else
     let pairingpath = PairingFileStore.prepareURL().path
     var pairingFile: OpaquePointer?
     let err = rp_pairing_file_read(pairingpath, &pairingFile)
     if err != nil { return false }
     rp_pairing_file_free(pairingFile)
     return true
+#endif
 }
 
 func startTunnelInBackground(showErrorUI: Bool = true) {

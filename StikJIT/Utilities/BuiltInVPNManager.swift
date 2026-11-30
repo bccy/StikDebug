@@ -61,12 +61,17 @@ final class BuiltInVPNManager: ObservableObject {
     }
 
     func checkLoopbackReachable(timeout: TimeInterval = 0.8) async -> Bool {
+#if targetEnvironment(simulator)
+        isLoopbackReachable = true
+        return true
+#else
         let targetIP = DeviceConnectionContext.targetIPAddress
         let reachable = await Task.detached(priority: .userInitiated) {
             Self.probeLoopbackReachability(targetIP: targetIP, timeout: timeout)
         }.value
         isLoopbackReachable = reachable
         return reachable
+#endif
     }
 
     func refreshStatus(probeLoopback: Bool = true) async -> NEVPNStatus {
