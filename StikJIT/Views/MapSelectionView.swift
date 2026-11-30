@@ -57,6 +57,127 @@ private struct RoutePlaybackSample {
     let delayFromPrevious: TimeInterval
 }
 
+private struct NavigationSearchPin {
+    let title: String
+    let coordinate: CLLocationCoordinate2D
+}
+
+/// 导航栏原生 UITextField 搜索框：
+/// 1. 使用 UIKit 原生 `clearButtonMode = .whileEditing` 与稳定宽度，输入首个字符时不增删 SwiftUI 视图、不重排 ToolbarItem；
+/// 2. 在中文输入法组字期间（`markedTextRange != nil`）不回写 `text`，彻底避免首个按键被自动确认。
+private struct SearchToolbarTextField: UIViewRepresentable {
+    let placeholder: String
+    @Binding var text: String
+    @Binding var isFocused: Bool
+    let onSubmit: () -> Void
+    let onClear: () -> Void
+
+    final class Coordinator: NSObject, UITextFieldDelegate {
+        var parent: SearchToolbarTextField
+        var isUpdatingFromUIKit = false
+        var lastSyncedFocused = false
+
+        init(parent: SearchToolbarTextField) {
+            self.parent = parent
+        }
+
+        @objc func textDidChange(_ textField: UITextField) {
+            let current = textField.text ?? ""
+            guard parent.text != current else { return }
+            isUpdatingFromUIKit = true
+            parent.text = current
+            isUpdatingFromUIKit = false
+        }
+
+        func textFieldDidBeginEditing(_ textField: UITextField) {
+            lastSyncedFocused = true
+            if !parent.isFocused {
+                DispatchQueue.main.async {
+                    self.parent.isFocused = true
+                }
+            }
+        }
+
+        func textFieldDidEndEditing(_ textField: UITextField) {
+            lastSyncedFocused = false
+            if parent.isFocused {
+                DispatchQueue.main.async {
+                    self.parent.isFocused = false
+                }
+            }
+        }
+
+        func textFieldShouldClear(_ textField: UITextField) -> Bool {
+            isUpdatingFromUIKit = true
+            parent.text = ""
+            isUpdatingFromUIKit = false
+            parent.onClear()
+            return true
+        }
+
+        func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+            parent.onSubmit()
+            textField.resignFirstResponder()
+            return true
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeUIView(context: Context) -> UITextField {
+        let textField = UITextField(frame: .zero)
+        textField.placeholder = placeholder
+        textField.borderStyle = .none
+        textField.backgroundColor = .clear
+        textField.font = .preferredFont(forTextStyle: .body)
+        textField.textColor = .label
+        textField.clearButtonMode = .whileEditing
+        textField.autocorrectionType = .no
+        textField.spellCheckingType = .no
+        textField.smartQuotesType = .no
+        textField.smartDashesType = .no
+        textField.returnKeyType = .search
+        textField.enablesReturnKeyAutomatically = false
+        textField.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        textField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        textField.delegate = context.coordinator
+        textField.addTarget(
+            context.coordinator,
+            action: #selector(Coordinator.textDidChange(_:)),
+            for: .editingChanged
+        )
+        return textField
+    }
+
+    func updateUIView(_ uiView: UITextField, context: Context) {
+        context.coordinator.parent = self
+        if !context.coordinator.isUpdatingFromUIKit,
+           uiView.markedTextRange == nil,
+           uiView.text != text {
+            uiView.text = text
+        }
+
+        if isFocused != context.coordinator.lastSyncedFocused {
+            context.coordinator.lastSyncedFocused = isFocused
+            if isFocused, !uiView.isFirstResponder {
+                DispatchQueue.main.async {
+                    if self.isFocused, !uiView.isFirstResponder {
+                        uiView.becomeFirstResponder()
+                    }
+                }
+            } else if !isFocused, uiView.isFirstResponder {
+                DispatchQueue.main.async {
+                    if !self.isFocused, uiView.isFirstResponder {
+                        uiView.resignFirstResponder()
+                    }
+                }
+            }
+        }
+    }
+}
+
 private extension MKPolyline {
     var coordinateArray: [CLLocationCoordinate2D] {
         var coordinates = [CLLocationCoordinate2D](
@@ -439,7 +560,7 @@ struct LocationSimulationView: View {
 
     @Environment(\.scenePhase) private var scenePhase
     @State private var coordinate: CLLocationCoordinate2D?
-    @FocusState private var searchFieldFocused: Bool
+    @State private var searchFieldFocused = false
     @State private var position: MapCameraPosition = .userLocation(fallback: .automatic)
     @State private var mapReloadID = UUID()
     @State private var isMapVisible = true
@@ -489,6 +610,7 @@ struct LocationSimulationView: View {
     @State private var showReadinessSheet = false
     @State private var isRefreshingReadiness = false
     @State private var mapKeyboardHeight: CGFloat = 0
+    @State private var navigationSearchPin: NavigationSearchPin?
 
     // Bookmarks
     @State private var bookmarks: [LocationBookmark] = []
@@ -775,7 +897,12 @@ struct LocationSimulationView: View {
                         searchText = ""
                         searchCompleter.results = []
                         searchFieldFocused = false
-                        applySelection(parsedCoord, title: "坐标位置", subtitle: coordText)
+                        applySelection(
+                            parsedCoord,
+                            title: "坐标位置",
+                            subtitle: coordText,
+                            jumpCameraWhileNavigating: true
+                        )
                     } label: {
                         HStack(spacing: 10) {
                             Image(systemName: "scope")
@@ -834,6 +961,15 @@ struct LocationSimulationView: View {
         .frame(height: containerHeight)
         .modifier(GlassCardModifier(cornerRadius: 20))
         .padding(.horizontal, 16)
+    }
+
+    private var searchToolbarWidth: CGFloat {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let activeScene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+        let width = activeScene?.windows.first(where: \.isKeyWindow)?.bounds.width
+            ?? activeScene?.windows.first?.bounds.width
+            ?? 390
+        return max(width - 32, 220)
     }
 
     /// 顶部搜索栏底边在物理屏幕上的固定纵坐标（状态栏安全区 + 内联导航栏高度），
@@ -1073,12 +1209,15 @@ struct LocationSimulationView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { notification in
-            if let frame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect {
+            if let frame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
+               abs(mapKeyboardHeight - frame.height) > 1 {
                 mapKeyboardHeight = frame.height
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-            mapKeyboardHeight = 0
+            if mapKeyboardHeight != 0 {
+                mapKeyboardHeight = 0
+            }
         }
     }
 
@@ -1117,6 +1256,10 @@ struct LocationSimulationView: View {
                         if let routePlaybackCoordinate {
                             Marker("当前位置", coordinate: routePlaybackCoordinate)
                                 .tint(.blue)
+                        }
+                        if let navigationSearchPin {
+                            Marker(navigationSearchPin.title, systemImage: "magnifyingglass", coordinate: navigationSearchPin.coordinate)
+                                .tint(.orange)
                         }
                     } else if let coordinate {
                         Marker(effectiveSelectedPlaceTitle, systemImage: "mappin", coordinate: coordinate)
@@ -1160,27 +1303,67 @@ struct LocationSimulationView: View {
     // MARK: - Bookmarks
 
     private var searchToolbar: some ToolbarContent {
-        ToolbarItem(placement: .topBarTrailing) {
-            HStack(spacing: 4) {
-                TextField("搜索地点或坐标…", text: $searchText)
-                    .padding(.leading, 6)
-                    .autocorrectionDisabled()
-                    .focused($searchFieldFocused)
-                    .onChange(of: searchText) { _, newValue in
-                        searchCompleter.update(query: newValue)
-                    }
+        ToolbarItem(placement: .principal) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(.secondary)
 
-                if !searchText.isEmpty {
-                    Button {
-                        searchText = ""
+                SearchToolbarTextField(
+                    placeholder: "搜索地点或坐标…",
+                    text: $searchText,
+                    isFocused: $searchFieldFocused,
+                    onSubmit: {
+                        submitSearchQuery()
+                    },
+                    onClear: {
                         searchCompleter.results = []
-                        searchFieldFocused = false
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.secondary)
                     }
-                    .buttonStyle(.plain)
-                }
+                )
+            }
+            .padding(.horizontal, 14)
+            .frame(width: searchToolbarWidth, height: 38)
+            .modifier(GlassPillButtonModifier())
+            .onChange(of: searchText) { _, newValue in
+                searchCompleter.update(query: newValue)
+            }
+        }
+    }
+
+    private func submitSearchQuery() {
+        if let parsedCoord = parsedSearchCoordinate {
+            let coordText = String(format: "%.6f, %.6f", parsedCoord.latitude, parsedCoord.longitude)
+            searchText = ""
+            searchCompleter.results = []
+            searchFieldFocused = false
+            applySelection(
+                parsedCoord,
+                title: "坐标位置",
+                subtitle: coordText,
+                jumpCameraWhileNavigating: true
+            )
+            return
+        }
+        if let firstResult = searchCompleter.results.first {
+            selectSearchResult(firstResult)
+            return
+        }
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return }
+        searchText = ""
+        searchCompleter.results = []
+        searchFieldFocused = false
+        let request = MKLocalSearch.Request()
+        request.naturalLanguageQuery = query
+        MKLocalSearch(request: request).start { response, _ in
+            guard let item = response?.mapItems.first else { return }
+            DispatchQueue.main.async {
+                applySelection(
+                    item.placemark.coordinate,
+                    title: item.name ?? query,
+                    subtitle: item.placemark.title,
+                    jumpCameraWhileNavigating: true
+                )
             }
         }
     }
@@ -1190,7 +1373,8 @@ struct LocationSimulationView: View {
             applySelection(
                 bookmark.coordinate,
                 title: bookmark.name,
-                subtitle: String(format: "%.6f, %.6f", bookmark.latitude, bookmark.longitude)
+                subtitle: String(format: "%.6f, %.6f", bookmark.latitude, bookmark.longitude),
+                jumpCameraWhileNavigating: true
             )
             showBookmarks = false
         } onDelete: { offsets in
@@ -1313,11 +1497,32 @@ struct LocationSimulationView: View {
         let request = MKLocalSearch.Request(completion: result)
         MKLocalSearch(request: request).start { response, _ in
             if let item = response?.mapItems.first {
-                applySelection(
-                    item.placemark.coordinate,
-                    title: title.isEmpty ? item.name : title,
-                    subtitle: subtitle.isEmpty ? nil : subtitle
-                )
+                DispatchQueue.main.async {
+                    applySelection(
+                        item.placemark.coordinate,
+                        title: title.isEmpty ? item.name : title,
+                        subtitle: subtitle.isEmpty ? nil : subtitle,
+                        jumpCameraWhileNavigating: true
+                    )
+                }
+                return
+            }
+
+            // 部分泛匹配补全项用 completion 查不到时，降级按地名文本检索
+            let query = [title, subtitle].filter { !$0.isEmpty }.joined(separator: " ")
+            guard !query.isEmpty else { return }
+            let fallbackRequest = MKLocalSearch.Request()
+            fallbackRequest.naturalLanguageQuery = query
+            MKLocalSearch(request: fallbackRequest).start { fallbackResponse, _ in
+                guard let item = fallbackResponse?.mapItems.first else { return }
+                DispatchQueue.main.async {
+                    applySelection(
+                        item.placemark.coordinate,
+                        title: title.isEmpty ? item.name : title,
+                        subtitle: subtitle.isEmpty ? item.placemark.title : subtitle,
+                        jumpCameraWhileNavigating: true
+                    )
+                }
             }
         }
     }
@@ -1870,6 +2075,7 @@ struct LocationSimulationView: View {
         routePlaybackTask?.cancel()
         routePlaybackTask = nil
         isRoutePaused = false
+        navigationSearchPin = nil
         if resetMarker {
             routePlaybackCoordinate = nil
         }
@@ -1878,9 +2084,19 @@ struct LocationSimulationView: View {
     private func applySelection(
         _ coordinate: CLLocationCoordinate2D,
         title: String? = nil,
-        subtitle: String? = nil
+        subtitle: String? = nil,
+        jumpCameraWhileNavigating: Bool = false
     ) {
-        guard !isRouteRunning else { return }
+        if isRouteRunning {
+            guard jumpCameraWhileNavigating else { return }
+            recenterState = .idle
+            SystemCompassView.applyUserTrackingMode(.none)
+            let pinTitle = (title?.isEmpty == false ? title! : String(format: "%.6f, %.6f", coordinate.latitude, coordinate.longitude))
+            navigationSearchPin = NavigationSearchPin(title: pinTitle, coordinate: coordinate)
+            centerMap(on: coordinate, duration: 0.45)
+            return
+        }
+        navigationSearchPin = nil
         if hasRouteContext {
             resetRouteSelection()
         }
@@ -1907,43 +2123,56 @@ struct LocationSimulationView: View {
         geocodeRequestID = requestID
         isResolvingPlaceName = true
 
-        // 地图点选坐标为 GCJ-02，先转 WGS-84 再交由 CLGeocoder 反地理编码
-        let wgs = ChinaCoordinateConverter.gcj02ToWGS84Exact(mapCoordinate)
-        let location = CLLocation(latitude: wgs.latitude, longitude: wgs.longitude)
+        Task {
+            // 优先使用高德原生 GCJ-02 逆地理编码，与国内 Apple 地图底图坐标系完全一致，避免 500 米偏差
+            if let amapPlace = await AmapRouteService.reverseGeocode(coordinate: mapCoordinate) {
+                await MainActor.run {
+                    guard self.geocodeRequestID == requestID else { return }
+                    self.isResolvingPlaceName = false
+                    self.selectedPlaceTitle = amapPlace.title
+                    self.selectedPlaceSubtitle = amapPlace.subtitle
+                    if self.isSelectedPointCurrentlySimulated, let sim = self.simulatedCoordinate {
+                        self.persistActiveSimulation(sim)
+                    }
+                }
+                return
+            }
 
-        CLGeocoder().reverseGeocodeLocation(location) { placemarks, _ in
-            DispatchQueue.main.async {
-                guard self.geocodeRequestID == requestID else { return }
-                self.isResolvingPlaceName = false
-                guard let placemark = placemarks?.first else { return }
+            // 海外坐标或离线时回退系统 CLGeocoder（直接使用地图坐标，不做反向偏移）
+            let location = CLLocation(latitude: mapCoordinate.latitude, longitude: mapCoordinate.longitude)
+            CLGeocoder().reverseGeocodeLocation(location) { placemarks, _ in
+                DispatchQueue.main.async {
+                    guard self.geocodeRequestID == requestID else { return }
+                    self.isResolvingPlaceName = false
+                    guard let placemark = placemarks?.first else { return }
 
-                let primaryName = placemark.name
-                    ?? placemark.thoroughfare
-                    ?? placemark.subLocality
-                    ?? placemark.locality
-                    ?? ""
+                    let primaryName = placemark.name
+                        ?? placemark.thoroughfare
+                        ?? placemark.subLocality
+                        ?? placemark.locality
+                        ?? ""
 
-                var subtitleParts: [String] = []
-                if let locality = placemark.locality, !locality.isEmpty {
-                    subtitleParts.append(locality)
-                }
-                if let subLocality = placemark.subLocality, !subLocality.isEmpty, subLocality != primaryName {
-                    subtitleParts.append(subLocality)
-                }
-                if let thoroughfare = placemark.thoroughfare, !thoroughfare.isEmpty, thoroughfare != primaryName {
-                    subtitleParts.append(thoroughfare)
-                }
-                if subtitleParts.isEmpty, let admin = placemark.administrativeArea, !admin.isEmpty, admin != primaryName {
-                    subtitleParts.append(admin)
-                }
+                    var subtitleParts: [String] = []
+                    if let locality = placemark.locality, !locality.isEmpty {
+                        subtitleParts.append(locality)
+                    }
+                    if let subLocality = placemark.subLocality, !subLocality.isEmpty, subLocality != primaryName {
+                        subtitleParts.append(subLocality)
+                    }
+                    if let thoroughfare = placemark.thoroughfare, !thoroughfare.isEmpty, thoroughfare != primaryName {
+                        subtitleParts.append(thoroughfare)
+                    }
+                    if subtitleParts.isEmpty, let admin = placemark.administrativeArea, !admin.isEmpty, admin != primaryName {
+                        subtitleParts.append(admin)
+                    }
 
-                if !primaryName.isEmpty {
-                    self.selectedPlaceTitle = primaryName
-                }
-                self.selectedPlaceSubtitle = subtitleParts.joined(separator: " ")
-                // 若当前选点正是正在模拟的点，同步持久化解析出的地名，退出重进时直接展示
-                if self.isSelectedPointCurrentlySimulated, let sim = self.simulatedCoordinate {
-                    self.persistActiveSimulation(sim)
+                    if !primaryName.isEmpty {
+                        self.selectedPlaceTitle = primaryName
+                    }
+                    self.selectedPlaceSubtitle = subtitleParts.joined(separator: " ")
+                    if self.isSelectedPointCurrentlySimulated, let sim = self.simulatedCoordinate {
+                        self.persistActiveSimulation(sim)
+                    }
                 }
             }
         }
@@ -2361,6 +2590,29 @@ struct LocationSimulationView: View {
                 coordinate: CLLocationCoordinate2D(latitude: 39.8651, longitude: 116.3785)
             )
             refreshRoute()
+        case "navigatingSearch":
+            selectedTravelMode = .driving
+            routeStartSelection = RouteSearchSelection(
+                title: "当前位置",
+                coordinate: CLLocationCoordinate2D(latitude: 39.9042, longitude: 116.4074)
+            )
+            routeEndSelection = RouteSearchSelection(
+                title: "北京南站",
+                coordinate: CLLocationCoordinate2D(latitude: 39.8651, longitude: 116.3785)
+            )
+            refreshRoute()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+                simulateRoute()
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4.5) {
+                showAlert = false
+                applySelection(
+                    CLLocationCoordinate2D(latitude: 39.9929, longitude: 116.3965),
+                    title: "国家体育场（鸟巢）",
+                    subtitle: "北京市朝阳区国家体育场南路1号",
+                    jumpCameraWhileNavigating: true
+                )
+            }
         default:
             break
         }

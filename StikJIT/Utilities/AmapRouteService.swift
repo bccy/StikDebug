@@ -68,6 +68,87 @@ enum AmapRouteService {
     private static let drivingEndpoint = "https://restapi.amap.com/v3/direction/driving"
     private static let walkingEndpoint = "https://restapi.amap.com/v3/direction/walking"
     private static let cyclingEndpoint = "https://restapi.amap.com/v4/direction/bicycling"
+    private static let regeoEndpoint = "https://restapi.amap.com/v3/geocode/regeo"
+
+    struct PlaceInfo {
+        let title: String
+        let subtitle: String
+    }
+
+    /// 高德原生 GCJ-02 逆地理编码，与国内 Apple 地图底图坐标系 1:1 匹配（无 500 米偏移）
+    static func reverseGeocode(coordinate: CLLocationCoordinate2D) async -> PlaceInfo? {
+        var components = URLComponents(string: regeoEndpoint)!
+        components.queryItems = signedQueryItems(from: [
+            "location": formatCoordinate(coordinate),
+            "extensions": "all",
+            "radius": "200"
+        ])
+        guard let url = components.url else { return nil }
+
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 3
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse,
+              (200...299).contains(http.statusCode),
+              let decoded = try? JSONDecoder().decode(AmapRegeoResponse.self, from: data),
+              decoded.status == "1",
+              let regeo = decoded.regeocode else {
+            return nil
+        }
+
+        let ac = regeo.addressComponent
+        let province = ac?.province?.value
+        let city = ac?.city?.value
+        let district = ac?.district?.value
+        let township = ac?.township?.value
+        let street = ac?.streetNumber?.street?.value
+        let number = ac?.streetNumber?.number?.value
+        let streetFull = [street, number].compactMap { $0 }.joined()
+
+        // 优先取 120 米内最近的真实 POI 名称，其次街道门牌 / 乡镇 / 格式化地址
+        let nearestPOI = (regeo.pois ?? [])
+            .compactMap { poi -> (name: String, distance: Double)? in
+                guard let name = poi.name?.value, !name.isEmpty else { return nil }
+                let dist = Double(poi.distance?.value ?? "") ?? Double.greatestFiniteMagnitude
+                return (name, dist)
+            }
+            .sorted { $0.distance < $1.distance }
+            .first
+
+        let primaryTitle: String
+        if let nearestPOI, nearestPOI.distance <= 120 {
+            primaryTitle = nearestPOI.name
+        } else if !streetFull.isEmpty {
+            primaryTitle = streetFull
+        } else if let nearestPOI {
+            primaryTitle = nearestPOI.name
+        } else if let township, !township.isEmpty {
+            primaryTitle = township
+        } else if let formatted = regeo.formattedAddress?.value, !formatted.isEmpty {
+            primaryTitle = formatted
+        } else {
+            return nil
+        }
+
+        var subtitleParts: [String] = []
+        let regionLead = (city?.isEmpty == false) ? city : province
+        if let regionLead, !regionLead.isEmpty, regionLead != primaryTitle {
+            subtitleParts.append(regionLead)
+        }
+        if let district, !district.isEmpty, district != primaryTitle, !subtitleParts.contains(district) {
+            subtitleParts.append(district)
+        }
+        if !streetFull.isEmpty, streetFull != primaryTitle, !subtitleParts.contains(streetFull) {
+            subtitleParts.append(streetFull)
+        } else if let township, !township.isEmpty, township != primaryTitle, !subtitleParts.contains(township) {
+            subtitleParts.append(township)
+        }
+
+        return PlaceInfo(
+            title: primaryTitle,
+            subtitle: subtitleParts.joined(separator: " ")
+        )
+    }
 
     private static func formatCoordinate(_ coordinate: CLLocationCoordinate2D) -> String {
         String(format: "%.6f,%.6f", coordinate.longitude, coordinate.latitude)
@@ -361,5 +442,55 @@ private struct AmapCyclingResponse: Decodable {
         let distance: Double?
         let duration: Double?
         let polyline: String?
+    }
+}
+
+/// 高德接口中直辖市 `city` 或空字段常返回空数组 `[]` 而非字符串，兼容解码
+private struct AmapFlexString: Decodable {
+    let value: String?
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if let str = try? container.decode(String.self) {
+            let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+            self.value = trimmed.isEmpty ? nil : trimmed
+        } else {
+            self.value = nil
+        }
+    }
+}
+
+private struct AmapRegeoResponse: Decodable {
+    let status: String
+    let regeocode: Regeocode?
+
+    struct Regeocode: Decodable {
+        let formattedAddress: AmapFlexString?
+        let addressComponent: AddressComponent?
+        let pois: [POI]?
+
+        enum CodingKeys: String, CodingKey {
+            case formattedAddress = "formatted_address"
+            case addressComponent
+            case pois
+        }
+    }
+
+    struct AddressComponent: Decodable {
+        let province: AmapFlexString?
+        let city: AmapFlexString?
+        let district: AmapFlexString?
+        let township: AmapFlexString?
+        let streetNumber: StreetNumber?
+    }
+
+    struct StreetNumber: Decodable {
+        let street: AmapFlexString?
+        let number: AmapFlexString?
+    }
+
+    struct POI: Decodable {
+        let name: AmapFlexString?
+        let distance: AmapFlexString?
     }
 }
