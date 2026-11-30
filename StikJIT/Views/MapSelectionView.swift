@@ -714,6 +714,8 @@ struct LocationSimulationView: View {
     @State private var isResolvingPlaceName = false
     @State private var geocodeRequestID = UUID()
     @State private var isSelectedCardCollapsed = false
+    @State private var isRouteSectionExpanded = false
+    @State private var clearedSimulatedCoordinateForFilter: CLLocationCoordinate2D?
     @State private var selectedTravelMode: RouteTravelMode = .walking
     @State private var isDrawingManualRoute = false
     @State private var manualRoutePoints: [CLLocationCoordinate2D] = []
@@ -1194,12 +1196,18 @@ struct LocationSimulationView: View {
                     // 非模拟状态下的定位更新 = 真实定位,持续缓存;
                     // 模拟状态下不更新(此时系统定位是假位置)
                     if simulatedCoordinate == nil {
+                        let gcjLocation = ChinaCoordinateConverter.wgs84ToGCJ02(newSnapshot.coordinate)
+                        // 刚停止模拟时，过滤掉 iOS 偶尔残留吐出的旧模拟坐标
+                        if isPendingRealLocationRecenter,
+                           isStaleClearedSimulationLocation(gcjLocation) {
+                            return
+                        }
                         lastRealLocation = newSnapshot.coordinate
-                        // 刚停止模拟:GPS 重新定位到的新真实位置到达后,自动补正地图
-                        // (覆盖"模拟期间用户移动过"的情况)
+                        // 刚停止模拟:GPS 重新定位到的新真实位置到达后,自动补正地图并居中蓝点
                         if isPendingRealLocationRecenter {
                             isPendingRealLocationRecenter = false
-                            centerMap(on: ChinaCoordinateConverter.wgs84ToGCJ02(newSnapshot.coordinate), duration: 0.5)
+                            clearedSimulatedCoordinateForFilter = nil
+                            recenterToBlueDot(at: gcjLocation, duration: 0.45)
                         }
                     }
                 }
@@ -1501,16 +1509,39 @@ struct LocationSimulationView: View {
         }
     }
 
-    private func centerOnActualLocationAfterClearing() {
-        reloadMapForActualLocation()
+    private func centerOnActualLocationAfterClearing(clearedSimulated: CLLocationCoordinate2D?) {
+        reloadMapForActualLocation(clearedSimulated: clearedSimulated)
     }
 
-    private func reloadMapForActualLocation() {
+    private func isStaleClearedSimulationLocation(_ gcjCoordinate: CLLocationCoordinate2D) -> Bool {
+        guard let cleared = clearedSimulatedCoordinateForFilter else { return false }
+        let distance = CLLocation(latitude: gcjCoordinate.latitude, longitude: gcjCoordinate.longitude)
+            .distance(from: CLLocation(latitude: cleared.latitude, longitude: cleared.longitude))
+        return distance < 30
+    }
+
+    private func recenterToBlueDot(at gcjCoordinate: CLLocationCoordinate2D?, duration: TimeInterval) {
+        if let gcjCoordinate {
+            centerMap(on: gcjCoordinate, duration: duration)
+        }
+        let followDelay = gcjCoordinate == nil ? 0.05 : max(duration, 0.35)
+        DispatchQueue.main.asyncAfter(deadline: .now() + followDelay) {
+            guard self.simulatedCoordinate == nil, self.coordinate == nil, !self.hasRouteContext else { return }
+            withAnimation(.easeInOut(duration: 0.35)) {
+                self.position = .userLocation(fallback: .automatic)
+            }
+            SystemCompassView.applyUserTrackingMode(.follow)
+            self.recenterState = .centered
+        }
+    }
+
+    private func reloadMapForActualLocation(clearedSimulated: CLLocationCoordinate2D? = nil) {
         coordinate = nil
         selectedPlaceTitle = ""
         selectedPlaceSubtitle = ""
         isResolvingPlaceName = false
         isSelectedCardCollapsed = false
+        isRouteSectionExpanded = false
         isManualRoute = false
         isDrawingManualRoute = false
         manualRoutePoints.removeAll()
@@ -1520,39 +1551,52 @@ struct LocationSimulationView: View {
         routeStartSelection = nil
         routeEndSelection = nil
         routePlaybackSamples = []
-        recenterState = .idle
+        clearedSimulatedCoordinateForFilter = clearedSimulated
 
         // 等待真实定位到达后自动补正(模拟期间移动过的情况)
         isPendingRealLocationRecenter = true
 
         if let real = lastRealLocation {
-            // 有缓存:立即动画跳到缓存的真实位置,不等 GPS
-            // GPS 是 WGS-84,居中前转成地图坐标系 GCJ-02
-            centerMap(on: ChinaCoordinateConverter.wgs84ToGCJ02(real), duration: 0.35)
+            // 有缓存:立即动画跳到缓存的真实位置，并随后切换为系统蓝点居中跟随
+            recenterToBlueDot(at: ChinaCoordinateConverter.wgs84ToGCJ02(real), duration: 0.35)
         } else {
-            position = .userLocation(fallback: .automatic)
+            // 无缓存:先强制触发一次区域微调再切蓝点跟随，避免 position 相同被 SwiftUI 忽略
+            recenterToBlueDot(at: nil, duration: 0.35)
         }
 
         // 主动发送一次性定位请求(requestLocation),强制 GPS 尽快出真实位置;
-        // 结果到达后自动补正地图到蓝点所在位置(失败自动重试一次)
+        // 结果到达后自动补正地图到蓝点所在位置(过滤旧模拟坐标残留并自动重试)
         requestRealLocationWithRetry()
     }
 
     private func requestRealLocationWithRetry(attempt: Int = 0) {
         currentLocationProvider.requestCurrentLocation { location in
             guard let location else {
-                // GPS 尚未就绪,稍后重试一次
-                if attempt < 1 {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                // GPS 尚未就绪,稍后重试
+                if attempt < 3 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
                         self.requestRealLocationWithRetry(attempt: attempt + 1)
                     }
                 }
                 return
             }
+
+            let gcjCoord = ChinaCoordinateConverter.wgs84ToGCJ02(location.coordinate)
+            // 如果刚停止模拟且系统仍吐出旧的模拟坐标缓存，延后重试等待真实 GPS 刷新
+            if self.isPendingRealLocationRecenter,
+               self.isStaleClearedSimulationLocation(gcjCoord),
+               attempt < 3 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                    self.requestRealLocationWithRetry(attempt: attempt + 1)
+                }
+                return
+            }
+
             lastRealLocation = location.coordinate
             guard isPendingRealLocationRecenter else { return }
             isPendingRealLocationRecenter = false
-            centerMap(on: ChinaCoordinateConverter.wgs84ToGCJ02(location.coordinate), duration: 0.5)
+            clearedSimulatedCoordinateForFilter = nil
+            recenterToBlueDot(at: gcjCoord, duration: 0.45)
         }
     }
 
@@ -1587,18 +1631,14 @@ struct LocationSimulationView: View {
                         .foregroundStyle(.primary)
                 }
                 Spacer()
-                Button {
+                Button(role: .destructive) {
                     playButtonHaptic()
                     clear()
                 } label: {
                     Text("停止并恢复")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 14)
-                        .frame(height: 34)
-                        .background(Color.red.gradient, in: Capsule())
                 }
-                .buttonStyle(.plain)
+                .nativePrimaryButton(tint: .red, controlSize: .small)
                 .disabled(!pairingExists || isBusy)
             }
             .padding(.horizontal, 16)
@@ -1629,6 +1669,7 @@ struct LocationSimulationView: View {
                 isBusy: isBusy,
                 travelMode: $selectedTravelMode,
                 isCollapsed: $isSelectedCardCollapsed,
+                isRouteSectionExpanded: $isRouteSectionExpanded,
                 onCopy: {
                     playButtonHaptic()
                     let copyText: String
@@ -1658,6 +1699,7 @@ struct LocationSimulationView: View {
                     selectedPlaceSubtitle = ""
                     isResolvingPlaceName = false
                     isSelectedCardCollapsed = false
+                    isRouteSectionExpanded = false
                 },
                 onStartSimulation: {
                     playButtonHaptic()
@@ -1782,6 +1824,12 @@ struct LocationSimulationView: View {
             return
         }
         guard canStartSimulationOnCurrentNetwork() else { return }
+
+        // 注入导航模拟前,快照当前真实定位(供停止模拟后快速回位)
+        if simulatedCoordinate == nil {
+            lastRealLocation = headingProvider.userLocation ?? lastRealLocation
+        }
+
         Task { @MainActor in
             guard await ensureLocationServiceConnected() else { return }
             stopResendLoop()
@@ -1864,6 +1912,7 @@ struct LocationSimulationView: View {
 
     private func clear() {
         guard pairingExists, !isBusy else { return }
+        let clearedSimulated = simulatedCoordinate ?? routePlaybackCoordinate
         routeLoadTask?.cancel()
         routeLoadTask = nil
         routeSpeedPrefetchTask?.cancel()
@@ -1890,7 +1939,7 @@ struct LocationSimulationView: View {
             stopResendTimer()
             simulatedCoordinate = nil
             clearPersistedActiveSimulation()
-            centerOnActualLocationAfterClearing()
+            centerOnActualLocationAfterClearing(clearedSimulated: clearedSimulated)
             endBackgroundTask()
             BackgroundLocationManager.shared.requestStop()
         }
@@ -2003,6 +2052,7 @@ struct LocationSimulationView: View {
         manualRoutePoints.removeAll()
         self.coordinate = coordinate
         isSelectedCardCollapsed = false
+        isRouteSectionExpanded = false
 
         if let title, !title.isEmpty {
             geocodeRequestID = UUID()

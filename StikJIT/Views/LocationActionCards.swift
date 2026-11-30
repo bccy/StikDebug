@@ -7,7 +7,7 @@ import SwiftUI
 import CoreLocation
 import NetworkExtension
 
-// MARK: - 液态玻璃表面修饰器（兼容 iOS 26 与 iOS 17.4+）
+// MARK: - 液态玻璃表面与原生 iOS 按钮样式（兼容 iOS 26 与 iOS 17.4+）
 
 struct GlassCardModifier: ViewModifier {
     var cornerRadius: CGFloat = 28
@@ -19,15 +19,17 @@ struct GlassCardModifier: ViewModifier {
                 .glassEffect(in: .rect(cornerRadius: cornerRadius))
                 .overlay(
                     shape.strokeBorder(Color.white.opacity(0.16), lineWidth: 0.75)
+                        .allowsHitTesting(false)
                 )
-                .shadow(color: .black.opacity(0.22), radius: 22, x: 0, y: 10)
+                .shadow(color: .black.opacity(0.20), radius: 20, x: 0, y: 10)
         } else {
             content
                 .background(.ultraThinMaterial, in: shape)
                 .overlay(
                     shape.strokeBorder(Color.white.opacity(0.20), lineWidth: 0.75)
+                        .allowsHitTesting(false)
                 )
-                .shadow(color: .black.opacity(0.24), radius: 22, x: 0, y: 10)
+                .shadow(color: .black.opacity(0.22), radius: 20, x: 0, y: 10)
         }
     }
 }
@@ -39,16 +41,87 @@ struct GlassPillButtonModifier: ViewModifier {
                 .glassEffect(in: Capsule())
                 .overlay(
                     Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.75)
+                        .allowsHitTesting(false)
                 )
-                .shadow(color: .black.opacity(0.16), radius: 8, x: 0, y: 3)
+                .shadow(color: .black.opacity(0.14), radius: 8, x: 0, y: 3)
         } else {
             content
                 .background(.ultraThinMaterial, in: Capsule())
                 .overlay(
                     Capsule().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.75)
+                        .allowsHitTesting(false)
                 )
-                .shadow(color: .black.opacity(0.18), radius: 8, x: 0, y: 3)
+                .shadow(color: .black.opacity(0.16), radius: 8, x: 0, y: 3)
         }
+    }
+}
+
+/// 原生 iOS 主操作胶囊按钮（iOS 26 用 `.glassProminent`，低版本用 `.borderedProminent`）
+struct NativePrimaryButtonModifier: ViewModifier {
+    var tint: Color = .accentColor
+    var controlSize: ControlSize = .large
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26, *) {
+            content
+                .buttonStyle(.glassProminent)
+                .buttonBorderShape(.capsule)
+                .controlSize(controlSize)
+                .tint(tint)
+        } else {
+            content
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .controlSize(controlSize)
+                .tint(tint)
+        }
+    }
+}
+
+/// 原生 iOS 次级操作胶囊按钮（iOS 26 用 `.glass`，低版本用 `.bordered`）
+struct NativeSecondaryButtonModifier: ViewModifier {
+    var tint: Color? = nil
+    var controlSize: ControlSize = .large
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(iOS 26, *) {
+            if let tint {
+                content
+                    .buttonStyle(.glass)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(controlSize)
+                    .tint(tint)
+            } else {
+                content
+                    .buttonStyle(.glass)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(controlSize)
+            }
+        } else {
+            if let tint {
+                content
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(controlSize)
+                    .tint(tint)
+            } else {
+                content
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(controlSize)
+            }
+        }
+    }
+}
+
+extension View {
+    func nativePrimaryButton(tint: Color = .accentColor, controlSize: ControlSize = .large) -> some View {
+        modifier(NativePrimaryButtonModifier(tint: tint, controlSize: controlSize))
+    }
+
+    func nativeSecondaryButton(tint: Color? = nil, controlSize: ControlSize = .large) -> some View {
+        modifier(NativeSecondaryButtonModifier(tint: tint, controlSize: controlSize))
     }
 }
 
@@ -77,7 +150,7 @@ enum LocationReadinessState {
 
     var dotColor: Color {
         switch self {
-        case .ready, .navigating: return Color(red: 0.30, green: 0.85, blue: 0.45)
+        case .ready, .navigating: return .green
         case .simulating: return .blue
         case .checking: return .secondary
         case .cellularBlocked, .needsPairing, .disconnected: return .orange
@@ -126,7 +199,7 @@ struct ReadinessStatusPill: View {
                 Circle()
                     .fill(state.dotColor)
                     .frame(width: 8, height: 8)
-                    .shadow(color: state.dotColor.opacity(0.65), radius: 3)
+                    .shadow(color: state.dotColor.opacity(0.55), radius: 3)
 
                 Text(state.title)
                     .font(.subheadline.weight(.semibold))
@@ -137,7 +210,7 @@ struct ReadinessStatusPill: View {
                     .foregroundStyle(.secondary)
             }
             .padding(.horizontal, 13)
-            .frame(height: 38)
+            .frame(height: 36)
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -311,11 +384,9 @@ struct ReadinessDetailSheet: View {
     }
 }
 
-// MARK: - 点击选点后弹出的悬浮毛玻璃操作卡片（Roam Control 风格）
+// MARK: - 点击选点后弹出的悬浮毛玻璃操作卡片（Roam Control 风格 + 原生 iOS 按钮）
 
 struct SelectedLocationCard: View {
-    @Environment(\.colorScheme) private var colorScheme
-
     let title: String
     let subtitle: String
     let coordinateText: String
@@ -327,7 +398,7 @@ struct SelectedLocationCard: View {
     let isBusy: Bool
     @Binding var travelMode: RouteTravelMode
     @Binding var isCollapsed: Bool
-    @State private var isRouteSectionExpanded = true
+    @Binding var isRouteSectionExpanded: Bool
     @State private var didCopyAddress = false
 
     let onCopy: () -> Void
@@ -347,6 +418,23 @@ struct SelectedLocationCard: View {
             }
         }
         .modifier(GlassCardModifier(cornerRadius: isCollapsed ? 22 : 28))
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 24)
+                .onEnded { value in
+                    let dy = value.translation.height
+                    let dx = abs(value.translation.width)
+                    guard abs(dy) > dx else { return }
+                    if !isCollapsed && dy > 28 {
+                        withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+                            isCollapsed = true
+                        }
+                    } else if isCollapsed && dy < -24 {
+                        withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+                            isCollapsed = false
+                        }
+                    }
+                }
+        )
         .animation(.spring(response: 0.32, dampingFraction: 0.86), value: isCollapsed)
         .animation(.spring(response: 0.28, dampingFraction: 0.86), value: isRouteSectionExpanded)
     }
@@ -354,7 +442,9 @@ struct SelectedLocationCard: View {
     private var collapsedBar: some View {
         HStack(spacing: 10) {
             Button {
-                isCollapsed = false
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+                    isCollapsed = false
+                }
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "chevron.up")
@@ -368,66 +458,62 @@ struct SelectedLocationCard: View {
                         .foregroundStyle(.primary)
                         .lineLimit(1)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(minHeight: 34)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
 
-            Spacer(minLength: 4)
-
             if isSelectedPointSimulated {
-                Button(action: onStopSimulation) {
+                Button(role: .destructive, action: onStopSimulation) {
                     Text("停止")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 14)
-                        .frame(height: 32)
-                        .background(Color.red, in: Capsule())
                 }
-                .buttonStyle(.plain)
+                .nativePrimaryButton(tint: .red, controlSize: .small)
                 .disabled(isBusy)
             } else {
                 Button(action: onStartSimulation) {
-                    Text("模拟")
+                    Text(hasActiveSimulation ? "更新" : "模拟")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 14)
-                        .frame(height: 32)
-                        .background(canSimulate ? Color.blue : Color.blue.opacity(0.4), in: Capsule())
                 }
-                .buttonStyle(.plain)
+                .nativePrimaryButton(tint: .blue, controlSize: .small)
                 .disabled(!canSimulate || isBusy)
             }
 
             closeCircleButton
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 11)
+        .padding(.vertical, 10)
     }
 
     private var expandedContent: some View {
         VStack(alignment: .leading, spacing: 14) {
-            // 顶部居中折叠指示
-            HStack {
-                Spacer()
-                Button {
+            // 顶部整行满宽折叠热区（支持点击与下滑）
+            Button {
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
                     isCollapsed = true
-                } label: {
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.secondary.opacity(0.85))
-                        .frame(width: 44, height: 18)
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                Spacer()
+            } label: {
+                HStack {
+                    Spacer()
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: 30)
+                .contentShape(Rectangle())
             }
-            .padding(.top, -4)
+            .buttonStyle(.plain)
+            .padding(.top, 2)
+            .padding(.bottom, -6)
 
             // 头部：大头针 + 地点名/地址 + 复制 + 收藏 + 关闭
             HStack(alignment: .top, spacing: 12) {
                 Image(systemName: "mappin.and.ellipse")
                     .font(.system(size: 24, weight: .medium))
-                    .foregroundStyle(Color(red: 0.32, green: 0.67, blue: 1.0))
+                    .foregroundStyle(.blue)
                     .frame(width: 30, height: 34)
                     .padding(.top, 2)
 
@@ -456,8 +542,8 @@ struct SelectedLocationCard: View {
                             } label: {
                                 Image(systemName: didCopyAddress ? "checkmark" : "doc.on.doc")
                                     .font(.system(size: 13, weight: .medium))
-                                    .foregroundStyle(didCopyAddress ? .green : Color(red: 0.32, green: 0.67, blue: 1.0))
-                                    .frame(width: 24, height: 22)
+                                    .foregroundStyle(didCopyAddress ? Color.green : Color.blue)
+                                    .frame(width: 26, height: 24)
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
@@ -467,12 +553,12 @@ struct SelectedLocationCard: View {
 
                 Spacer(minLength: 4)
 
-                HStack(spacing: 10) {
+                HStack(spacing: 8) {
                     Button(action: onToggleBookmark) {
                         Image(systemName: isBookmarked ? "heart.fill" : "heart")
                             .font(.system(size: 19, weight: .medium))
                             .foregroundStyle(isBookmarked ? Color.red : Color.secondary)
-                            .frame(width: 32, height: 32)
+                            .frame(width: 34, height: 34)
                             .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
@@ -481,13 +567,15 @@ struct SelectedLocationCard: View {
                 }
             }
 
-            // 主按钮：启动模拟位置 / 更新位置 / 停止模拟
+            // 原生 iOS 主操作按钮：启动模拟位置 / 更新位置 / 停止模拟
             primaryActionArea
 
-            // 路线规划区
+            // 路线规划区（默认折叠）
             VStack(alignment: .leading, spacing: 12) {
                 Button {
-                    isRouteSectionExpanded.toggle()
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                        isRouteSectionExpanded.toggle()
+                    }
                 } label: {
                     HStack(spacing: 8) {
                         Image(systemName: "point.topleft.down.curvedto.point.bottomright.up")
@@ -507,6 +595,7 @@ struct SelectedLocationCard: View {
                                 .rotationEffect(.degrees(isRouteSectionExpanded ? 0 : -90))
                         }
                     }
+                    .frame(minHeight: 32)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -525,42 +614,22 @@ struct SelectedLocationCard: View {
                             .foregroundStyle(.secondary)
                     }
 
-                    // 双胶囊操作按钮：预览路线 + 绘制路线
+                    // 双原生胶囊操作按钮：预览路线 + 绘制路线
                     HStack(spacing: 10) {
                         Button(action: onPreviewRoute) {
-                            HStack(spacing: 7) {
-                                Image(systemName: travelMode.icon)
-                                    .font(.system(size: 15, weight: .semibold))
-                                Text("预览路线")
-                                    .font(.subheadline.weight(.semibold))
-                            }
-                            .foregroundStyle(secondaryActionTint)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 46)
-                            .background(secondaryActionBackground, in: Capsule())
-                            .overlay(
-                                Capsule().strokeBorder(secondaryActionBorder, lineWidth: 0.75)
-                            )
+                            Label("预览路线", systemImage: travelMode.icon)
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(.plain)
+                        .nativeSecondaryButton(tint: .blue, controlSize: .large)
                         .disabled(isBusy)
 
                         Button(action: onDrawRoute) {
-                            HStack(spacing: 7) {
-                                Image(systemName: "point.topleft.down.curvedto.point.bottomright.up")
-                                    .font(.system(size: 15, weight: .semibold))
-                                Text("绘制路线")
-                                    .font(.subheadline.weight(.semibold))
-                            }
-                            .foregroundStyle(secondaryActionTint)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 46)
-                            .background(secondaryActionBackground, in: Capsule())
-                            .overlay(
-                                Capsule().strokeBorder(secondaryActionBorder, lineWidth: 0.75)
-                            )
+                            Label("绘制路线", systemImage: "point.topleft.down.curvedto.point.bottomright.up")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(.plain)
+                        .nativeSecondaryButton(tint: .blue, controlSize: .large)
                         .disabled(isBusy)
                     }
                 }
@@ -572,108 +641,72 @@ struct SelectedLocationCard: View {
                 .font(.caption)
                 .foregroundStyle(.secondary.opacity(0.85))
                 .frame(maxWidth: .infinity, alignment: .center)
-                .padding(.top, 2)
         }
         .padding(.horizontal, 18)
-        .padding(.top, 12)
+        .padding(.top, 6)
         .padding(.bottom, 16)
     }
 
     @ViewBuilder
     private var primaryActionArea: some View {
         if isSelectedPointSimulated {
-            Button(action: onStopSimulation) {
+            Button(role: .destructive, action: onStopSimulation) {
                 HStack(spacing: 8) {
                     if isBusy {
-                        ProgressView().tint(.white).controlSize(.small)
+                        ProgressView().controlSize(.small)
                     } else {
                         Image(systemName: "stop.fill")
-                            .font(.system(size: 14, weight: .bold))
+                            .font(.system(size: 13, weight: .bold))
                     }
                     Text("停止模拟并恢复真实位置")
                         .font(.headline.weight(.semibold))
                 }
-                .foregroundStyle(.white)
                 .frame(maxWidth: .infinity)
-                .frame(height: 48)
-                .background(Color.red.gradient, in: Capsule())
             }
-            .buttonStyle(.plain)
+            .nativePrimaryButton(tint: .red, controlSize: .large)
             .disabled(isBusy)
         } else if hasActiveSimulation {
             HStack(spacing: 10) {
-                Button(action: onStopSimulation) {
-                    HStack(spacing: 5) {
-                        Image(systemName: "stop.fill")
-                            .font(.system(size: 12, weight: .bold))
-                        Text("停止")
-                            .font(.subheadline.weight(.semibold))
-                    }
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 18)
-                    .frame(height: 48)
-                    .background(Color.red.gradient, in: Capsule())
+                Button(role: .destructive, action: onStopSimulation) {
+                    Label("停止", systemImage: "stop.fill")
+                        .font(.subheadline.weight(.semibold))
                 }
-                .buttonStyle(.plain)
+                .nativeSecondaryButton(tint: .red, controlSize: .large)
                 .disabled(isBusy)
 
                 Button(action: onStartSimulation) {
                     HStack(spacing: 8) {
                         if isBusy {
-                            ProgressView().tint(.white).controlSize(.small)
+                            ProgressView().controlSize(.small)
                         } else {
                             Image(systemName: "paperplane.fill")
-                                .font(.system(size: 15, weight: .semibold))
+                                .font(.system(size: 14, weight: .semibold))
                         }
                         Text("更新模拟位置")
                             .font(.headline.weight(.semibold))
                     }
-                    .foregroundStyle(.white)
                     .frame(maxWidth: .infinity)
-                    .frame(height: 48)
-                    .background(
-                        canSimulate ? Color(red: 0.20, green: 0.56, blue: 0.98).gradient : Color.gray.opacity(0.45).gradient,
-                        in: Capsule()
-                    )
                 }
-                .buttonStyle(.plain)
+                .nativePrimaryButton(tint: .blue, controlSize: .large)
                 .disabled(!canSimulate || isBusy)
             }
         } else {
             Button(action: onStartSimulation) {
                 HStack(spacing: 8) {
                     if isBusy {
-                        ProgressView().tint(.white).controlSize(.small)
+                        ProgressView().controlSize(.small)
                     } else {
                         Image(systemName: "paperplane.fill")
-                            .font(.system(size: 15, weight: .semibold))
+                            .font(.system(size: 14, weight: .semibold))
                     }
                     Text("启动模拟位置")
                         .font(.headline.weight(.semibold))
                 }
-                .foregroundStyle(.white)
                 .frame(maxWidth: .infinity)
-                .frame(height: 48)
-                .background(
-                    canSimulate ? Color(red: 0.20, green: 0.56, blue: 0.98).gradient : Color.gray.opacity(0.45).gradient,
-                    in: Capsule()
-                )
             }
-            .buttonStyle(.plain)
+            .nativePrimaryButton(tint: .blue, controlSize: .large)
             .disabled(!canSimulate || isBusy)
         }
-    }
-
-    private var secondaryActionTint: Color {
-        colorScheme == .dark ? Color(red: 0.35, green: 0.70, blue: 1.0) : .blue
-    }
-
-    private var secondaryActionBackground: Color {
-        colorScheme == .dark ? Color.black.opacity(0.36) : Color.blue.opacity(0.12)
-    }
-
-    private var secondaryActionBorder: Color {
-        colorScheme == .dark ? Color.white.opacity(0.12) : Color.blue.opacity(0.20)
     }
 
     private var closeCircleButton: some View {
@@ -681,8 +714,8 @@ struct SelectedLocationCard: View {
             Image(systemName: "xmark")
                 .font(.system(size: 12, weight: .bold))
                 .foregroundStyle(.secondary)
-                .frame(width: 28, height: 28)
-                .background(Color.primary.opacity(0.12), in: Circle())
+                .frame(width: 30, height: 30)
+                .background(Color.primary.opacity(0.11), in: Circle())
         }
         .buttonStyle(.plain)
     }
@@ -722,17 +755,18 @@ struct TravelModeSegmentedPicker: View {
                                     .font(.caption.weight(.semibold))
                             }
                             .frame(maxWidth: .infinity)
-                            .frame(height: 58)
+                            .frame(height: 56)
                         }
                     }
-                    .foregroundStyle(isSelected ? .primary : .secondary)
+                    .foregroundStyle(isSelected ? Color.primary : Color.secondary)
                     .background {
                         if isSelected {
                             RoundedRectangle(cornerRadius: isCompact ? 11 : 13, style: .continuous)
-                                .fill(colorScheme == .dark ? Color.white.opacity(0.16) : Color.white.opacity(0.82))
+                                .fill(colorScheme == .dark ? Color.white.opacity(0.16) : Color.white.opacity(0.85))
                                 .overlay(
                                     RoundedRectangle(cornerRadius: isCompact ? 11 : 13, style: .continuous)
                                         .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.24 : 0.60), lineWidth: 0.75)
+                                        .allowsHitTesting(false)
                                 )
                                 .shadow(color: .black.opacity(colorScheme == .dark ? 0 : 0.08), radius: 4, y: 2)
                         }
@@ -749,6 +783,7 @@ struct TravelModeSegmentedPicker: View {
                 .overlay(
                     RoundedRectangle(cornerRadius: isCompact ? 14 : 17, style: .continuous)
                         .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.16 : 0.35), lineWidth: 0.75)
+                        .allowsHitTesting(false)
                 )
         )
     }
@@ -770,7 +805,7 @@ struct ManualRouteDrawingCard: View {
             HStack {
                 Image(systemName: "point.topleft.down.curvedto.point.bottomright.up")
                     .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(Color(red: 0.32, green: 0.67, blue: 1.0))
+                    .foregroundStyle(.blue)
                 Text("绘制路线")
                     .font(.headline.weight(.semibold))
                 Spacer()
@@ -778,8 +813,8 @@ struct ManualRouteDrawingCard: View {
                     Image(systemName: "xmark")
                         .font(.system(size: 12, weight: .bold))
                         .foregroundStyle(.secondary)
-                        .frame(width: 28, height: 28)
-                        .background(Color.primary.opacity(0.12), in: Circle())
+                        .frame(width: 30, height: 30)
+                        .background(Color.primary.opacity(0.11), in: Circle())
                 }
                 .buttonStyle(.plain)
             }
@@ -792,40 +827,27 @@ struct ManualRouteDrawingCard: View {
 
             TravelModeSegmentedPicker(selection: $travelMode, isCompact: true)
 
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Button(action: onUndo) {
                     Label("撤销", systemImage: "arrow.uturn.backward")
                         .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 42)
-                        .background(Color.primary.opacity(0.10), in: Capsule())
                 }
-                .buttonStyle(.plain)
+                .nativeSecondaryButton(controlSize: .regular)
                 .disabled(pointCount == 0)
-                .opacity(pointCount == 0 ? 0.45 : 1)
 
                 Button(action: onClear) {
                     Text("清空")
                         .font(.subheadline.weight(.semibold))
-                        .frame(width: 72, height: 42)
-                        .background(Color.primary.opacity(0.10), in: Capsule())
                 }
-                .buttonStyle(.plain)
+                .nativeSecondaryButton(controlSize: .regular)
                 .disabled(pointCount == 0)
-                .opacity(pointCount == 0 ? 0.45 : 1)
 
                 Button(action: onFinish) {
                     Text("预览路线")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
                         .frame(maxWidth: .infinity)
-                        .frame(height: 42)
-                        .background(
-                            pointCount >= 2 ? Color.blue.gradient : Color.gray.opacity(0.45).gradient,
-                            in: Capsule()
-                        )
                 }
-                .buttonStyle(.plain)
+                .nativePrimaryButton(tint: .blue, controlSize: .regular)
                 .disabled(pointCount < 2)
             }
         }
@@ -862,7 +884,7 @@ struct RouteControlCard: View {
             HStack(spacing: 10) {
                 Image(systemName: isManualRoute ? "point.topleft.down.curvedto.point.bottomright.up" : travelMode.icon)
                     .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(isRouteRunning ? .green : Color(red: 0.32, green: 0.67, blue: 1.0))
+                    .foregroundStyle(isRouteRunning ? Color.green : Color.blue)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(isManualRoute ? "自定义\(travelMode.title)路线" : "\(travelMode.title)路线")
@@ -885,8 +907,8 @@ struct RouteControlCard: View {
                         Image(systemName: "xmark")
                             .font(.system(size: 12, weight: .bold))
                             .foregroundStyle(.secondary)
-                            .frame(width: 28, height: 28)
-                            .background(Color.primary.opacity(0.12), in: Circle())
+                            .frame(width: 30, height: 30)
+                            .background(Color.primary.opacity(0.11), in: Circle())
                     }
                     .buttonStyle(.plain)
                 }
@@ -913,65 +935,35 @@ struct RouteControlCard: View {
 
             HStack(spacing: 10) {
                 if hasActiveSimulation {
-                    Button(action: onStop) {
-                        HStack(spacing: 5) {
-                            Image(systemName: "stop.fill")
-                                .font(.system(size: 12, weight: .bold))
-                            Text("停止")
-                                .font(.subheadline.weight(.semibold))
-                        }
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 16)
-                        .frame(height: 46)
-                        .background(Color.red.gradient, in: Capsule())
+                    Button(role: .destructive, action: onStop) {
+                        Label("停止", systemImage: "stop.fill")
+                            .font(.subheadline.weight(.semibold))
                     }
-                    .buttonStyle(.plain)
+                    .nativeSecondaryButton(tint: .red, controlSize: .large)
                     .disabled(isBusy)
                 }
 
                 if isRouteRunning {
                     Button(action: onTogglePause) {
-                        HStack(spacing: 6) {
-                            Image(systemName: isRoutePaused ? "play.fill" : "pause.fill")
-                                .font(.system(size: 13, weight: .bold))
-                            Text(isRoutePaused ? "继续" : "暂停")
-                                .font(.subheadline.weight(.semibold))
-                        }
-                        .foregroundStyle(.primary)
-                        .padding(.horizontal, 16)
-                        .frame(height: 46)
-                        .background(Color.primary.opacity(0.12), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-
-                    HStack(spacing: 6) {
-                        Image(systemName: isRoutePaused ? "pause.circle.fill" : "location.north.fill")
-                            .font(.system(size: 14, weight: .semibold))
-                        Text(isRoutePaused ? "导航已暂停" : "正在模拟导航")
+                        Label(isRoutePaused ? "继续" : "暂停", systemImage: isRoutePaused ? "play.fill" : "pause.fill")
                             .font(.subheadline.weight(.semibold))
                     }
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 46)
-                    .background((isRoutePaused ? Color.orange : Color.green).gradient, in: Capsule())
+                    .nativeSecondaryButton(controlSize: .large)
+
+                    Button(action: {}) {
+                        Label(isRoutePaused ? "导航已暂停" : "正在模拟导航", systemImage: isRoutePaused ? "pause.circle.fill" : "location.north.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .nativePrimaryButton(tint: isRoutePaused ? .orange : .green, controlSize: .large)
                     .allowsHitTesting(false)
                 } else {
                     Button(action: onStartRoute) {
-                        HStack(spacing: 7) {
-                            Image(systemName: travelMode.icon)
-                                .font(.system(size: 15, weight: .semibold))
-                            Text("开始模拟导航")
-                                .font(.headline.weight(.semibold))
-                        }
-                        .foregroundStyle(.white)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 46)
-                        .background(
-                            canStartRoute ? Color(red: 0.20, green: 0.56, blue: 0.98).gradient : Color.gray.opacity(0.45).gradient,
-                            in: Capsule()
-                        )
+                        Label("开始模拟导航", systemImage: travelMode.icon)
+                            .font(.headline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.plain)
+                    .nativePrimaryButton(tint: .blue, controlSize: .large)
                     .disabled(!canStartRoute)
                 }
             }
