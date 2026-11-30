@@ -299,13 +299,13 @@ struct ReadinessDetailSheet: View {
     private func statusRow(icon: String, title: String, value: String, isGood: Bool) -> some View {
         HStack(spacing: 10) {
             Image(systemName: icon)
-                .foregroundStyle(isGood ? .blue : .orange)
+                .foregroundStyle(isGood ? Color.blue : Color.orange)
                 .frame(width: 22)
             Text(title)
             Spacer()
             Text(value)
                 .font(.subheadline)
-                .foregroundStyle(isGood ? .secondary : .orange)
+                .foregroundStyle(isGood ? Color.secondary : Color.orange)
                 .multilineTextAlignment(.trailing)
         }
     }
@@ -471,7 +471,7 @@ struct SelectedLocationCard: View {
                     Button(action: onToggleBookmark) {
                         Image(systemName: isBookmarked ? "heart.fill" : "heart")
                             .font(.system(size: 19, weight: .medium))
-                            .foregroundStyle(isBookmarked ? .red : .secondary)
+                            .foregroundStyle(isBookmarked ? Color.red : Color.secondary)
                             .frame(width: 32, height: 32)
                             .contentShape(Circle())
                     }
