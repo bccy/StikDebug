@@ -9,12 +9,63 @@
 
 import Foundation
 import CoreLocation
+import MapKit
+
+enum RouteTravelMode: String, CaseIterable, Identifiable {
+    case walking
+    case cycling
+    case driving
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .walking: return "步行"
+        case .cycling: return "骑行"
+        case .driving: return "驾车"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .walking: return "figure.walk"
+        case .cycling: return "bicycle"
+        case .driving: return "car.fill"
+        }
+    }
+
+    var descriptionText: String {
+        switch self {
+        case .walking: return "从当前位置规划步行路线，或自行绘制路径。"
+        case .cycling: return "从当前位置规划骑行路线，或自行绘制路径。"
+        case .driving: return "按真实道路限速规划驾车路线，或自行绘制路径。"
+        }
+    }
+
+    /// 默认模拟速度（m/s）
+    var defaultSpeedMetersPerSecond: CLLocationSpeed {
+        switch self {
+        case .walking: return 1.4      // ~5.0 km/h
+        case .cycling: return 4.5      // ~16.2 km/h
+        case .driving: return 13.4     // ~48.2 km/h
+        }
+    }
+
+    var mkTransportType: MKDirectionsTransportType {
+        switch self {
+        case .walking, .cycling: return .walking
+        case .driving: return .automobile
+        }
+    }
+}
 
 enum AmapRouteService {
     // 高德 Web 服务 Key(用户自备,可在高德开放平台申请)
     private static let apiKey = "813fae382adc447ef9ee9f08d95950f4"
 
-    private static let endpoint = "https://restapi.amap.com/v3/direction/driving"
+    private static let drivingEndpoint = "https://restapi.amap.com/v3/direction/driving"
+    private static let walkingEndpoint = "https://restapi.amap.com/v3/direction/walking"
+    private static let cyclingEndpoint = "https://restapi.amap.com/v4/direction/bicycling"
 
     struct Step {
         let distance: CLLocationDistance
@@ -32,18 +83,45 @@ enum AmapRouteService {
         let totalDuration: TimeInterval
     }
 
+    static func fetchRoute(
+        from start: CLLocationCoordinate2D,
+        to end: CLLocationCoordinate2D,
+        mode: RouteTravelMode
+    ) async throws -> Route {
+        switch mode {
+        case .driving:
+            return try await fetchV3Route(from: start, to: end, endpoint: drivingEndpoint, includeStrategy: true)
+        case .walking:
+            return try await fetchV3Route(from: start, to: end, endpoint: walkingEndpoint, includeStrategy: false)
+        case .cycling:
+            return try await fetchCyclingRoute(from: start, to: end)
+        }
+    }
+
     static func fetchDrivingRoute(
         from start: CLLocationCoordinate2D,
         to end: CLLocationCoordinate2D
     ) async throws -> Route {
+        try await fetchRoute(from: start, to: end, mode: .driving)
+    }
+
+    private static func fetchV3Route(
+        from start: CLLocationCoordinate2D,
+        to end: CLLocationCoordinate2D,
+        endpoint: String,
+        includeStrategy: Bool
+    ) async throws -> Route {
         var components = URLComponents(string: endpoint)!
-        components.queryItems = [
+        var queryItems = [
             URLQueryItem(name: "key", value: apiKey),
             URLQueryItem(name: "origin", value: "\(start.longitude),\(start.latitude)"),
-            URLQueryItem(name: "destination", value: "\(end.longitude),\(end.latitude)"),
-            URLQueryItem(name: "extensions", value: "all"),
-            URLQueryItem(name: "strategy", value: "0")
+            URLQueryItem(name: "destination", value: "\(end.longitude),\(end.latitude)")
         ]
+        if includeStrategy {
+            queryItems.append(URLQueryItem(name: "extensions", value: "all"))
+            queryItems.append(URLQueryItem(name: "strategy", value: "0"))
+        }
+        components.queryItems = queryItems
         guard let url = components.url else {
             throw NSError(domain: "AmapRoute", code: -1, userInfo: [NSLocalizedDescriptionKey: "无法构造高德请求。"])
         }
@@ -61,14 +139,60 @@ enum AmapRouteService {
             throw NSError(domain: "AmapRoute", code: -2, userInfo: [NSLocalizedDescriptionKey: "高德未返回路线：\(decoded.info ?? "未知错误")"])
         }
 
+        return try buildRoute(from: (path.steps ?? []).map {
+            (
+                distance: Double($0.distance ?? "0") ?? 0,
+                duration: Double($0.duration ?? "0") ?? 0,
+                polyline: $0.polyline
+            )
+        })
+    }
+
+    private static func fetchCyclingRoute(
+        from start: CLLocationCoordinate2D,
+        to end: CLLocationCoordinate2D
+    ) async throws -> Route {
+        var components = URLComponents(string: cyclingEndpoint)!
+        components.queryItems = [
+            URLQueryItem(name: "key", value: apiKey),
+            URLQueryItem(name: "origin", value: "\(start.longitude),\(start.latitude)"),
+            URLQueryItem(name: "destination", value: "\(end.longitude),\(end.latitude)")
+        ]
+        guard let url = components.url else {
+            throw NSError(domain: "AmapRoute", code: -1, userInfo: [NSLocalizedDescriptionKey: "无法构造高德骑行请求。"])
+        }
+
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 15
+        let (data, response) = try await URLSession.shared.data(for: request)
+
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw NSError(domain: "AmapRoute", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "高德骑行接口 HTTP \(http.statusCode)。"])
+        }
+
+        let decoded = try JSONDecoder().decode(AmapCyclingResponse.self, from: data)
+        guard decoded.errcode == 0, let path = decoded.data?.paths?.first else {
+            throw NSError(domain: "AmapRoute", code: -2, userInfo: [NSLocalizedDescriptionKey: "高德未返回骑行路线：\(decoded.errmsg ?? "未知错误")"])
+        }
+
+        return try buildRoute(from: (path.steps ?? []).map {
+            (
+                distance: $0.distance ?? 0,
+                duration: $0.duration ?? 0,
+                polyline: $0.polyline
+            )
+        })
+    }
+
+    private static func buildRoute(
+        from rawSteps: [(distance: Double, duration: Double, polyline: String?)]
+    ) throws -> Route {
         var coordinates: [CLLocationCoordinate2D] = []
         var steps: [Step] = []
         var totalDistance: CLLocationDistance = 0
         var totalDuration: TimeInterval = 0
 
-        for step in path.steps ?? [] {
-            let distance = Double(step.distance ?? "0") ?? 0
-            let duration = Double(step.duration ?? "0") ?? 0
+        for step in rawSteps {
             let stepCoords = parsePolyline(step.polyline)
             if stepCoords.isEmpty { continue }
 
@@ -83,9 +207,9 @@ enum AmapRouteService {
                 coordinates.append(contentsOf: stepCoords)
             }
 
-            totalDistance += distance
-            totalDuration += duration
-            steps.append(Step(distance: distance, duration: duration))
+            totalDistance += step.distance
+            totalDuration += step.duration
+            steps.append(Step(distance: step.distance, duration: step.duration))
         }
 
         guard !coordinates.isEmpty else {
@@ -196,6 +320,26 @@ private struct AmapResponse: Decodable {
     struct Step: Decodable {
         let distance: String?
         let duration: String?
+        let polyline: String?
+    }
+}
+
+private struct AmapCyclingResponse: Decodable {
+    let errcode: Int?
+    let errmsg: String?
+    let data: CyclingData?
+
+    struct CyclingData: Decodable {
+        let paths: [CyclingPath]?
+    }
+
+    struct CyclingPath: Decodable {
+        let steps: [CyclingStep]?
+    }
+
+    struct CyclingStep: Decodable {
+        let distance: Double?
+        let duration: Double?
         let polyline: String?
     }
 }

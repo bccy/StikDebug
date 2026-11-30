@@ -699,6 +699,7 @@ struct LocationSimulationView: View {
     @StateObject private var searchCompleter = LocationSearchCompleter()
     @StateObject private var currentLocationProvider = CurrentLocationProvider()
     @StateObject private var networkPathObserver = NetworkPathObserver()
+    @StateObject private var builtInVPN = BuiltInVPNManager.shared
     @State private var routeStartSelection: RouteSearchSelection?
     @State private var routeEndSelection: RouteSearchSelection?
     @State private var routePlan: RouteSimulationPlan?
@@ -706,6 +707,20 @@ struct LocationSimulationView: View {
     @State private var routePlaybackCoordinate: CLLocationCoordinate2D?
     @State private var simulatedCoordinate: CLLocationCoordinate2D?
     @State private var routeRequestID = UUID()
+
+    // Roam 风格选点卡片、多模式路线、手绘路线与就绪状态
+    @State private var selectedPlaceTitle = ""
+    @State private var selectedPlaceSubtitle = ""
+    @State private var isResolvingPlaceName = false
+    @State private var geocodeRequestID = UUID()
+    @State private var isSelectedCardCollapsed = false
+    @State private var selectedTravelMode: RouteTravelMode = .walking
+    @State private var isDrawingManualRoute = false
+    @State private var manualRoutePoints: [CLLocationCoordinate2D] = []
+    @State private var isManualRoute = false
+    @State private var isRoutePaused = false
+    @State private var showReadinessSheet = false
+    @State private var isRefreshingReadiness = false
 
     // Bookmarks
     @State private var bookmarks: [LocationBookmark] = []
@@ -730,6 +745,104 @@ struct LocationSimulationView: View {
             guard let baseAddress = buffer.baseAddress else { return nil }
             return MKPolyline(coordinates: baseAddress, count: buffer.count)
         }
+    }
+
+    private var manualRoutePolyline: MKPolyline? {
+        guard manualRoutePoints.count > 1 else { return nil }
+        return manualRoutePoints.withUnsafeBufferPointer { buffer in
+            guard let baseAddress = buffer.baseAddress else { return nil }
+            return MKPolyline(coordinates: baseAddress, count: buffer.count)
+        }
+    }
+
+    private var manualRouteDistanceMeters: CLLocationDistance {
+        guard manualRoutePoints.count > 1 else { return 0 }
+        var total: CLLocationDistance = 0
+        for (a, b) in zip(manualRoutePoints, manualRoutePoints.dropFirst()) {
+            total += CLLocation(latitude: a.latitude, longitude: a.longitude)
+                .distance(from: CLLocation(latitude: b.latitude, longitude: b.longitude))
+        }
+        return total
+    }
+
+    private var manualRouteDistanceText: String? {
+        let distance = manualRouteDistanceMeters
+        guard distance > 0 else { return nil }
+        let distanceText = Measurement(value: distance / 1000, unit: UnitLength.kilometers)
+            .formatted(.measurement(width: .abbreviated, usage: .road))
+        let duration = distance / max(selectedTravelMode.defaultSpeedMetersPerSecond, 0.5)
+        let formatter = DateComponentsFormatter()
+        formatter.allowedUnits = [.hour, .minute]
+        formatter.unitsStyle = .abbreviated
+        formatter.zeroFormattingBehavior = .dropAll
+        if let durationText = formatter.string(from: duration), !durationText.isEmpty {
+            return "\(distanceText) • 预计 \(durationText)"
+        }
+        return distanceText
+    }
+
+    private var readinessState: LocationReadinessState {
+        if isRouteRunning {
+            return .navigating
+        }
+        if hasActiveSimulation {
+            return .simulating
+        }
+        if !pairingExists {
+            return .needsPairing
+        }
+        if isCellularBlockingSimulation {
+            return .cellularBlocked
+        }
+        if isRefreshingReadiness || builtInVPN.status == .connecting || builtInVPN.status == .reasserting {
+            return .checking
+        }
+        if builtInVPN.isServiceConnected {
+            return .ready
+        }
+        return .disconnected
+    }
+
+    private var parsedSearchCoordinate: CLLocationCoordinate2D? {
+        let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let normalized = trimmed
+            .replacingOccurrences(of: "，", with: ",")
+            .replacingOccurrences(of: " ", with: ",")
+        let parts = normalized.split(separator: ",").filter { !$0.isEmpty }
+        guard parts.count == 2,
+              let lat = Double(parts[0]),
+              let lon = Double(parts[1]),
+              (-90.0...90.0).contains(lat),
+              (-180.0...180.0).contains(lon) else {
+            return nil
+        }
+        return CLLocationCoordinate2D(latitude: lat, longitude: lon)
+    }
+
+    private var matchingBookmarkIndex: Int? {
+        guard let coord = coordinate else { return nil }
+        let target = CLLocation(latitude: coord.latitude, longitude: coord.longitude)
+        return bookmarks.firstIndex { bookmark in
+            CLLocation(latitude: bookmark.latitude, longitude: bookmark.longitude)
+                .distance(from: target) < 15
+        }
+    }
+
+    private var isSelectedPointCurrentlySimulated: Bool {
+        guard let coord = coordinate, let simulated = simulatedCoordinate else { return false }
+        let d = CLLocation(latitude: coord.latitude, longitude: coord.longitude)
+            .distance(from: CLLocation(latitude: simulated.latitude, longitude: simulated.longitude))
+        return d < 10
+    }
+
+    private var selectedCoordinateText: String {
+        guard let coord = coordinate else { return "" }
+        return String(format: "%.6f, %.6f", coord.latitude, coord.longitude)
+    }
+
+    private var effectiveSelectedPlaceTitle: String {
+        selectedPlaceTitle.isEmpty ? selectedCoordinateText : selectedPlaceTitle
     }
 
     private var mapStyle: MapStyle {
@@ -880,17 +993,41 @@ struct LocationSimulationView: View {
     }
 
     private var searchResultsListBase: some View {
-        List(searchCompleter.results.prefix(5), id: \.self) { result in
-            Button {
-                selectSearchResult(result)
-            } label: {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(result.title)
-                        .font(.subheadline)
-                    if !result.subtitle.isEmpty {
-                        Text(result.subtitle)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+        List {
+            if let parsedCoord = parsedSearchCoordinate {
+                Button {
+                    let coordText = String(format: "%.6f, %.6f", parsedCoord.latitude, parsedCoord.longitude)
+                    searchText = ""
+                    searchCompleter.results = []
+                    searchFieldFocused = false
+                    applySelection(parsedCoord, title: "坐标位置", subtitle: coordText)
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "scope")
+                            .foregroundStyle(.blue)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("跳转到坐标")
+                                .font(.subheadline.weight(.medium))
+                            Text(String(format: "%.6f, %.6f", parsedCoord.latitude, parsedCoord.longitude))
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+
+            ForEach(searchCompleter.results.prefix(5), id: \.self) { result in
+                Button {
+                    selectSearchResult(result)
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(result.title)
+                            .font(.subheadline)
+                        if !result.subtitle.isEmpty {
+                            Text(result.subtitle)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
             }
@@ -991,10 +1128,14 @@ struct LocationSimulationView: View {
             .sheet(isPresented: $showRouteSearch) {
                 routeSearchSheet
             }
+            .sheet(isPresented: $showReadinessSheet) {
+                readinessSheet
+            }
             .onAppear {
                 loadBookmarks()
                 restoreActiveSimulationState()
                 headingProvider.start()
+                refreshReadinessStatus()
                 // 预热真实定位缓存:主动请求一次定位,确保停止模拟后能立即回位
                 if simulatedCoordinate == nil {
                     currentLocationProvider.requestCurrentLocation { location in
@@ -1014,6 +1155,7 @@ struct LocationSimulationView: View {
                 if newPhase == .active {
                     // The resend timer is suspended in background; rebuild it on return.
                     restoreActiveSimulationState()
+                    refreshReadinessStatus()
                 }
             }
             .onDisappear {
@@ -1063,31 +1205,52 @@ struct LocationSimulationView: View {
                 }
 
             VStack(spacing: 0) {
-                if !searchCompleter.results.isEmpty {
+                // 左上角就绪状态胶囊（Roam 风格）
+                HStack {
+                    ReadinessStatusPill(state: readinessState) {
+                        playButtonHaptic()
+                        showReadinessSheet = true
+                    }
+                    Spacer()
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+
+                if !searchCompleter.results.isEmpty || parsedSearchCoordinate != nil {
                     searchResultsList
                 }
 
-                Spacer()
+                Spacer(minLength: 8)
 
+                // 底部浮层：右侧指南针/图层胶囊自然停靠在卡片正上方，避免重叠遮挡
                 VStack(spacing: 12) {
-                    if hasRouteContext {
+                    HStack {
+                        Spacer()
+                        VStack(spacing: 8) {
+                            compassView
+                            mapControlsCapsule
+                        }
+                    }
+
+                    if isDrawingManualRoute {
+                        manualRouteDrawingCard
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    } else if hasRouteContext {
                         routeControls
-                    } else {
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    } else if coordinate != nil {
                         pinControls
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    } else {
+                        idleFooterBar
                     }
                 }
-                .padding(.bottom, 24)
+                .padding(.bottom, 12)
                 .padding(.horizontal, 16)
+                .animation(.spring(response: 0.34, dampingFraction: 0.86), value: coordinate.map(CoordinateSnapshot.init))
+                .animation(.spring(response: 0.34, dampingFraction: 0.86), value: hasRouteContext)
+                .animation(.spring(response: 0.34, dampingFraction: 0.86), value: isDrawingManualRoute)
             }
-
-            // 浮层:指南针+胶囊,不参与布局,不挤压中间菜单
-            VStack(spacing: 8) {
-                compassView
-                mapControlsCapsule
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-            .padding(.horizontal, 16)
-            .padding(.bottom, 12)
 
         }
     }
@@ -1099,7 +1262,19 @@ struct LocationSimulationView: View {
                 Map(position: $position) {
                     UserAnnotation()
 
-                    if hasRouteContext {
+                    if isDrawingManualRoute {
+                        if let manualRoutePolyline {
+                            MapPolyline(manualRoutePolyline)
+                                .stroke(.blue.opacity(0.85), lineWidth: 5)
+                        }
+                        ForEach(Array(manualRoutePoints.enumerated()), id: \.offset) { index, point in
+                            Marker(
+                                index == 0 ? "起点" : (index == manualRoutePoints.count - 1 ? "终点" : "点 \(index + 1)"),
+                                coordinate: point
+                            )
+                            .tint(index == 0 ? .green : (index == manualRoutePoints.count - 1 ? .red : .blue))
+                        }
+                    } else if hasRouteContext {
                         if let routePolyline {
                             MapPolyline(routePolyline)
                                 .stroke(.blue.opacity(0.8), lineWidth: 5)
@@ -1117,8 +1292,8 @@ struct LocationSimulationView: View {
                                 .tint(.blue)
                         }
                     } else if let coordinate {
-                        Marker("标记", coordinate: coordinate)
-                            .tint(.red)
+                        Marker(effectiveSelectedPlaceTitle, systemImage: "mappin", coordinate: coordinate)
+                            .tint(.blue)
                     }
                 }
                 .mapStyle(mapStyle)
@@ -1141,8 +1316,14 @@ struct LocationSimulationView: View {
                     handleCameraChange(region: context.region, heading: context.camera.heading)
                 }
                 .onTapGesture { point in
+                    searchFieldFocused = false
                     if let loc = proxy.convert(point, from: .local) {
-                        applySelection(loc)
+                        if isDrawingManualRoute {
+                            playButtonHaptic()
+                            manualRoutePoints.append(loc)
+                        } else {
+                            applySelection(loc)
+                        }
                     }
                 }
                 .mapControls {
@@ -1159,7 +1340,7 @@ struct LocationSimulationView: View {
 
     private var searchToolbar: some ToolbarContent {
         ToolbarItem(placement: .topBarTrailing) {
-            TextField("搜索位置…", text: $searchText)
+            TextField("搜索地点或坐标…", text: $searchText)
                 .padding(.leading, 6)
                 .autocorrectionDisabled()
                 .focused($searchFieldFocused)
@@ -1171,7 +1352,11 @@ struct LocationSimulationView: View {
 
     private var bookmarksSheet: some View {
         BookmarksView(bookmarks: $bookmarks) { bookmark in
-            applySelection(bookmark.coordinate)
+            applySelection(
+                bookmark.coordinate,
+                title: bookmark.name,
+                subtitle: String(format: "%.6f, %.6f", bookmark.latitude, bookmark.longitude)
+            )
             showBookmarks = false
         } onDelete: { offsets in
             bookmarks.remove(atOffsets: offsets)
@@ -1179,6 +1364,44 @@ struct LocationSimulationView: View {
         }
         .presentationDetents([.height(bookmarksSheetHeight)])
         .presentationDragIndicator(.visible)
+    }
+
+    private var readinessSheet: some View {
+        ReadinessDetailSheet(
+            state: readinessState,
+            pairingExists: pairingExists,
+            vpnStatus: builtInVPN.status,
+            isLoopbackReachable: builtInVPN.isLoopbackReachable,
+            usesWiFi: networkPathObserver.usesWiFi,
+            usesCellular: networkPathObserver.usesCellular,
+            isSimulating: hasActiveSimulation,
+            isNavigating: isRouteRunning,
+            isRefreshing: isRefreshingReadiness,
+            onRefresh: {
+                refreshReadinessStatus()
+            },
+            onConnectVPN: {
+                isRefreshingReadiness = true
+                Task { @MainActor in
+                    _ = await builtInVPN.ensureConnected()
+                    isRefreshingReadiness = false
+                }
+            },
+            onImportPairing: {
+                NotificationCenter.default.post(name: NSNotification.Name("ShowPairingFilePicker"), object: nil)
+            }
+        )
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private func refreshReadinessStatus() {
+        guard !isRefreshingReadiness else { return }
+        isRefreshingReadiness = true
+        Task { @MainActor in
+            _ = await builtInVPN.refreshStatus()
+            isRefreshingReadiness = false
+        }
     }
 
     private var bookmarksSheetHeight: CGFloat {
@@ -1198,6 +1421,8 @@ struct LocationSimulationView: View {
             currentUserLocation: currentUserLocationForRoute,
             bookmarks: bookmarks
         ) { startSelection, endSelection in
+            isDrawingManualRoute = false
+            isManualRoute = false
             routeStartSelection = startSelection
             routeEndSelection = endSelection
             refreshRoute()
@@ -1244,13 +1469,20 @@ struct LocationSimulationView: View {
     // MARK: - Location
 
     private func selectSearchResult(_ result: MKLocalSearchCompletion) {
+        let title = result.title
+        let subtitle = result.subtitle
         searchText = ""
         searchCompleter.results = []
+        searchFieldFocused = false
 
         let request = MKLocalSearch.Request(completion: result)
         MKLocalSearch(request: request).start { response, _ in
             if let item = response?.mapItems.first {
-                applySelection(item.placemark.coordinate)
+                applySelection(
+                    item.placemark.coordinate,
+                    title: title.isEmpty ? item.name : title,
+                    subtitle: subtitle.isEmpty ? nil : subtitle
+                )
             }
         }
     }
@@ -1275,6 +1507,14 @@ struct LocationSimulationView: View {
 
     private func reloadMapForActualLocation() {
         coordinate = nil
+        selectedPlaceTitle = ""
+        selectedPlaceSubtitle = ""
+        isResolvingPlaceName = false
+        isSelectedCardCollapsed = false
+        isManualRoute = false
+        isDrawingManualRoute = false
+        manualRoutePoints.removeAll()
+        isRoutePaused = false
         routePlaybackCoordinate = nil
         routePlan = nil
         routeStartSelection = nil
@@ -1335,113 +1575,175 @@ struct LocationSimulationView: View {
     }
 
     @ViewBuilder
-    private var pinControls: some View {
-        if let coord = coordinate {
-            Text(String(format: "%.6f, %.6f", coord.latitude, coord.longitude))
-                .font(.footnote.monospaced())
-                .foregroundStyle(.secondary)
-
+    private var idleFooterBar: some View {
+        if hasActiveSimulation {
             HStack(spacing: 12) {
-                if hasActiveSimulation {
-                    Button {
-                        playButtonHaptic()
-                        clear()
-                    } label: {
-                        Text("停止")
-                    }
-                        .buttonStyle(.bordered)
-                        .tint(.red)
-                        .disabled(!pairingExists || isBusy)
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(Color.blue)
+                        .frame(width: 8, height: 8)
+                    Text("正在模拟固定位置")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
                 }
-
+                Spacer()
                 Button {
                     playButtonHaptic()
-                    simulate()
+                    clear()
                 } label: {
-                    Text("模拟位置")
+                    Text("停止并恢复")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .frame(height: 34)
+                        .background(Color.red.gradient, in: Capsule())
                 }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!pairingExists || isBusy || isLoadingRoute)
-
-                Button {
-                    playButtonHaptic()
-                    showSaveBookmark = true
-                } label: {
-                    Image(systemName: "bookmark")
-                }
-                .buttonStyle(.bordered)
-                .tint(.blue)
-                .disabled(isRouteRunning)
+                .buttonStyle(.plain)
+                .disabled(!pairingExists || isBusy)
             }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .modifier(GlassCardModifier(cornerRadius: 22))
         } else {
-            Text("点击地图选择定位")
-                .font(.subheadline)
+            Text("点击地图选择位置或开启路线规划")
+                .font(.caption.weight(.medium))
                 .foregroundStyle(.secondary)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .modifier(GlassPillButtonModifier())
         }
     }
 
-    private var routeControls: some View {
-        VStack(spacing: 10) {
-            Text(routeStatusText)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-
-            if isLoadingRoute {
-                ProgressView()
-                    .controlSize(.small)
-            } else if isPrefetchingRouteSpeeds {
-                ProgressView(value: routeSpeedPrefetchProgress)
-                    .progressViewStyle(.linear)
-                    .frame(maxWidth: 260)
-            } else if let routeSummaryText {
-                Text(routeSummaryText)
-                    .font(.footnote.monospaced())
-                    .foregroundStyle(.secondary)
-            }
-
-            HStack(spacing: 12) {
-                if hasActiveSimulation {
-                    Button {
-                        playButtonHaptic()
-                        clear()
-                    } label: {
-                        Text("停止")
-                    }
-                        .buttonStyle(.bordered)
-                        .tint(.red)
-                        .disabled(!pairingExists || isBusy)
-                }
-
-                Button {
+    @ViewBuilder
+    private var pinControls: some View {
+        if let coord = coordinate {
+            SelectedLocationCard(
+                title: effectiveSelectedPlaceTitle,
+                subtitle: selectedPlaceSubtitle,
+                coordinateText: selectedCoordinateText,
+                isResolvingAddress: isResolvingPlaceName,
+                isBookmarked: matchingBookmarkIndex != nil,
+                hasActiveSimulation: hasActiveSimulation,
+                isSelectedPointSimulated: isSelectedPointCurrentlySimulated,
+                canSimulate: pairingExists && !isLoadingRoute,
+                isBusy: isBusy,
+                travelMode: $selectedTravelMode,
+                isCollapsed: $isSelectedCardCollapsed,
+                onCopy: {
                     playButtonHaptic()
-                    simulateRoute()
-                } label: {
-                    Text(hasActiveSimulation ? "正在模拟导航" : "开始模拟导航")
-                }
-                    .buttonStyle(.borderedProminent)
-                    .tint(hasActiveSimulation ? .green : .accentColor)
-                    // 导航进行中:保持绿色显示、禁止点击(不用 disabled,避免变灰)
-                    .allowsHitTesting(!hasActiveSimulation)
-                    .disabled(
-                        !pairingExists ||
-                        isBusy ||
-                        isLoadingRoute ||
-                        isPrefetchingRouteSpeeds ||
-                        routePlan == nil ||
-                        routePlaybackSamples.isEmpty
-                    )
-
-                if !isBusy && !isRouteRunning {
-                    Button {
-                        playButtonHaptic()
-                        resetRouteSelection()
-                    } label: {
-                        Text("取消")
+                    let copyText: String
+                    if !selectedPlaceTitle.isEmpty && !selectedPlaceSubtitle.isEmpty {
+                        copyText = "\(selectedPlaceTitle)（\(selectedPlaceSubtitle)） \(selectedCoordinateText)"
+                    } else if !selectedPlaceTitle.isEmpty {
+                        copyText = "\(selectedPlaceTitle) \(selectedCoordinateText)"
+                    } else {
+                        copyText = selectedCoordinateText
                     }
-                    .buttonStyle(.bordered)
+                    UIPasteboard.general.string = copyText
+                },
+                onToggleBookmark: {
+                    playButtonHaptic()
+                    if let idx = matchingBookmarkIndex {
+                        bookmarks.remove(at: idx)
+                        saveBookmarks()
+                    } else {
+                        newBookmarkName = selectedPlaceTitle
+                        showSaveBookmark = true
+                    }
+                },
+                onClose: {
+                    playButtonHaptic()
+                    coordinate = nil
+                    selectedPlaceTitle = ""
+                    selectedPlaceSubtitle = ""
+                    isResolvingPlaceName = false
+                    isSelectedCardCollapsed = false
+                },
+                onStartSimulation: {
+                    playButtonHaptic()
+                    simulate()
+                },
+                onStopSimulation: {
+                    playButtonHaptic()
+                    clear()
+                },
+                onPreviewRoute: {
+                    playButtonHaptic()
+                    previewRouteToSelectedLocation(coord)
+                },
+                onDrawRoute: {
+                    playButtonHaptic()
+                    beginManualRouteDrawing(startingAt: coord)
                 }
-            }
+            )
         }
+    }
+
+    private var manualRouteDrawingCard: some View {
+        ManualRouteDrawingCard(
+            pointCount: manualRoutePoints.count,
+            distanceText: manualRouteDistanceText,
+            travelMode: $selectedTravelMode,
+            onUndo: {
+                playButtonHaptic()
+                if !manualRoutePoints.isEmpty {
+                    manualRoutePoints.removeLast()
+                }
+            },
+            onClear: {
+                playButtonHaptic()
+                manualRoutePoints.removeAll()
+            },
+            onFinish: {
+                playButtonHaptic()
+                finishManualRouteDrawing()
+            },
+            onCancel: {
+                playButtonHaptic()
+                isDrawingManualRoute = false
+                manualRoutePoints.removeAll()
+            }
+        )
+    }
+
+    private var routeControls: some View {
+        RouteControlCard(
+            isManualRoute: isManualRoute,
+            travelMode: $selectedTravelMode,
+            statusText: routeStatusText,
+            summaryText: routeSummaryText,
+            isLoadingRoute: isLoadingRoute,
+            isPrefetchingSpeeds: isPrefetchingRouteSpeeds,
+            speedPrefetchProgress: routeSpeedPrefetchProgress,
+            hasActiveSimulation: hasActiveSimulation,
+            isRouteRunning: isRouteRunning,
+            isRoutePaused: isRoutePaused,
+            canStartRoute: pairingExists && !isBusy && !isLoadingRoute && !isPrefetchingRouteSpeeds && routePlan != nil && !routePlaybackSamples.isEmpty,
+            isBusy: isBusy,
+            onModeChange: { _ in
+                if isManualRoute {
+                    rebuildManualRouteSamplesForCurrentMode()
+                } else {
+                    refreshRoute()
+                }
+            },
+            onStartRoute: {
+                playButtonHaptic()
+                simulateRoute()
+            },
+            onTogglePause: {
+                playButtonHaptic()
+                isRoutePaused.toggle()
+            },
+            onStop: {
+                playButtonHaptic()
+                clear()
+            },
+            onCancel: {
+                playButtonHaptic()
+                resetRouteSelection()
+            }
+        )
     }
 
     private func simulate() {
@@ -1571,6 +1873,10 @@ struct LocationSimulationView: View {
         isLoadingRoute = false
         isPrefetchingRouteSpeeds = false
         routeSpeedPrefetchProgress = 0.0
+        isManualRoute = false
+        isDrawingManualRoute = false
+        manualRoutePoints.removeAll()
+        isRoutePaused = false
         cancelRoutePlayback(resetMarker: true)
         runLocationCommand(
             errorTitle: "清除失败",
@@ -1678,17 +1984,165 @@ struct LocationSimulationView: View {
     private func cancelRoutePlayback(resetMarker: Bool) {
         routePlaybackTask?.cancel()
         routePlaybackTask = nil
+        isRoutePaused = false
         if resetMarker {
             routePlaybackCoordinate = nil
         }
     }
 
-    private func applySelection(_ coordinate: CLLocationCoordinate2D) {
+    private func applySelection(
+        _ coordinate: CLLocationCoordinate2D,
+        title: String? = nil,
+        subtitle: String? = nil
+    ) {
         guard !isRouteRunning else { return }
         if hasRouteContext {
             resetRouteSelection()
         }
+        isDrawingManualRoute = false
+        manualRoutePoints.removeAll()
         self.coordinate = coordinate
+        isSelectedCardCollapsed = false
+
+        if let title, !title.isEmpty {
+            geocodeRequestID = UUID()
+            selectedPlaceTitle = title
+            selectedPlaceSubtitle = subtitle ?? ""
+            isResolvingPlaceName = false
+        } else {
+            selectedPlaceTitle = ""
+            selectedPlaceSubtitle = ""
+            resolvePlaceName(for: coordinate)
+        }
+    }
+
+    private func resolvePlaceName(for mapCoordinate: CLLocationCoordinate2D) {
+        let requestID = UUID()
+        geocodeRequestID = requestID
+        isResolvingPlaceName = true
+
+        // 地图点选坐标为 GCJ-02，先转 WGS-84 再交由 CLGeocoder 反地理编码
+        let wgs = ChinaCoordinateConverter.gcj02ToWGS84Exact(mapCoordinate)
+        let location = CLLocation(latitude: wgs.latitude, longitude: wgs.longitude)
+
+        CLGeocoder().reverseGeocodeLocation(location) { placemarks, _ in
+            DispatchQueue.main.async {
+                guard self.geocodeRequestID == requestID else { return }
+                self.isResolvingPlaceName = false
+                guard let placemark = placemarks?.first else { return }
+
+                let primaryName = placemark.name
+                    ?? placemark.thoroughfare
+                    ?? placemark.subLocality
+                    ?? placemark.locality
+                    ?? ""
+
+                var subtitleParts: [String] = []
+                if let locality = placemark.locality, !locality.isEmpty {
+                    subtitleParts.append(locality)
+                }
+                if let subLocality = placemark.subLocality, !subLocality.isEmpty, subLocality != primaryName {
+                    subtitleParts.append(subLocality)
+                }
+                if let thoroughfare = placemark.thoroughfare, !thoroughfare.isEmpty, thoroughfare != primaryName {
+                    subtitleParts.append(thoroughfare)
+                }
+                if subtitleParts.isEmpty, let admin = placemark.administrativeArea, !admin.isEmpty, admin != primaryName {
+                    subtitleParts.append(admin)
+                }
+
+                if !primaryName.isEmpty {
+                    self.selectedPlaceTitle = primaryName
+                }
+                self.selectedPlaceSubtitle = subtitleParts.joined(separator: " ")
+            }
+        }
+    }
+
+    private func previewRouteToSelectedLocation(_ destination: CLLocationCoordinate2D) {
+        let destTitle = effectiveSelectedPlaceTitle
+        let endSelection = RouteSearchSelection(title: destTitle, coordinate: destination)
+
+        let startCoordinate: CLLocationCoordinate2D? = currentUserLocationForRoute
+            ?? lastRealLocation.map { ChinaCoordinateConverter.wgs84ToGCJ02($0) }
+
+        guard let startCoordinate else {
+            // 尚未拿到当前定位，打开起终点选择页并预填终点
+            routeEndSelection = endSelection
+            showRouteSearch = true
+            return
+        }
+
+        isManualRoute = false
+        isDrawingManualRoute = false
+        manualRoutePoints.removeAll()
+        routeStartSelection = RouteSearchSelection(title: "当前位置", coordinate: startCoordinate)
+        routeEndSelection = endSelection
+        refreshRoute()
+    }
+
+    private func beginManualRouteDrawing(startingAt initialPoint: CLLocationCoordinate2D?) {
+        if hasRouteContext {
+            resetRouteSelection()
+        }
+        coordinate = nil
+        isManualRoute = false
+        isDrawingManualRoute = true
+        if let initialPoint {
+            manualRoutePoints = [initialPoint]
+        } else {
+            manualRoutePoints = []
+        }
+    }
+
+    private func finishManualRouteDrawing() {
+        guard manualRoutePoints.count >= 2 else { return }
+        let points = manualRoutePoints
+        let displayCoordinates = sampledRouteCoordinates(
+            from: points,
+            targetDistance: RouteSimulationDefaults.pathSamplingDistance
+        )
+        guard displayCoordinates.count > 1 else { return }
+
+        let totalDistance = manualRouteDistanceMeters
+        let speed = selectedTravelMode.defaultSpeedMetersPerSecond
+        let duration = totalDistance / max(speed, 0.5)
+        let samples = buildPlaybackSamples(
+            from: displayCoordinates,
+            segmentSpeeds: [],
+            fallbackSpeedMetersPerSecond: speed
+        )
+
+        isDrawingManualRoute = false
+        isManualRoute = true
+        routeStartSelection = RouteSearchSelection(title: "自定义起点", coordinate: points.first!)
+        routeEndSelection = RouteSearchSelection(title: "自定义终点", coordinate: points.last!)
+        routePlan = RouteSimulationPlan(
+            displayCoordinates: displayCoordinates,
+            distance: totalDistance,
+            expectedTravelTime: duration
+        )
+        routePlaybackSamples = samples
+        manualRoutePoints = points
+        if let routePolyline {
+            position = .rect(routePolyline.boundingMapRect)
+        }
+    }
+
+    private func rebuildManualRouteSamplesForCurrentMode() {
+        guard isManualRoute, let currentPlan = routePlan else { return }
+        let speed = selectedTravelMode.defaultSpeedMetersPerSecond
+        let duration = currentPlan.distance / max(speed, 0.5)
+        routePlan = RouteSimulationPlan(
+            displayCoordinates: currentPlan.displayCoordinates,
+            distance: currentPlan.distance,
+            expectedTravelTime: duration
+        )
+        routePlaybackSamples = buildPlaybackSamples(
+            from: currentPlan.displayCoordinates,
+            segmentSpeeds: [],
+            fallbackSpeedMetersPerSecond: speed
+        )
     }
 
     private func resetRouteSelection() {
@@ -1703,6 +2157,10 @@ struct LocationSimulationView: View {
         routePlaybackSamples = []
         routePlaybackCoordinate = nil
         isLoadingRoute = false
+        isManualRoute = false
+        isDrawingManualRoute = false
+        manualRoutePoints.removeAll()
+        isRoutePaused = false
     }
 
     private func refreshRoute() {
@@ -1722,15 +2180,16 @@ struct LocationSimulationView: View {
         }
 
         let requestID = UUID()
+        let travelMode = selectedTravelMode
         routeRequestID = requestID
         isLoadingRoute = true
         isPrefetchingRouteSpeeds = false
         routeSpeedPrefetchProgress = 0.0
 
         routeLoadTask = Task {
-            // 优先高德驾车路径规划:国内直连、GCJ-02 免转换、逐段真实速度
+            // 优先高德路径规划(支持步行/骑行/驾车):国内直连、GCJ-02 免转换
             do {
-                let amapRoute = try await AmapRouteService.fetchDrivingRoute(from: routeStart, to: routeEnd)
+                let amapRoute = try await AmapRouteService.fetchRoute(from: routeStart, to: routeEnd, mode: travelMode)
                 guard !Task.isCancelled else { return }
 
                 let displayCoordinates = sampledRouteCoordinates(
@@ -1741,18 +2200,31 @@ struct LocationSimulationView: View {
                     throw NSError(
                         domain: "RouteSimulation",
                         code: -1,
-                        userInfo: [NSLocalizedDescriptionKey: "未返回可驾驶路线。"]
+                        userInfo: [NSLocalizedDescriptionKey: "未返回有效\(travelMode.title)路线。"]
                     )
                 }
 
-                let fallbackSpeed = amapRoute.totalDuration > 0
-                    ? amapRoute.totalDistance / amapRoute.totalDuration
-                    : 13.4
-                let segmentSpeeds = AmapRouteService.segmentSpeeds(
-                    for: displayCoordinates,
-                    rawPath: amapRoute.coordinates,
-                    steps: amapRoute.steps
-                )
+                let fallbackSpeed: CLLocationSpeed
+                let segmentSpeeds: [CLLocationSpeed]
+                let expectedDuration: TimeInterval
+                if travelMode == .driving {
+                    fallbackSpeed = amapRoute.totalDuration > 0
+                        ? amapRoute.totalDistance / amapRoute.totalDuration
+                        : travelMode.defaultSpeedMetersPerSecond
+                    segmentSpeeds = AmapRouteService.segmentSpeeds(
+                        for: displayCoordinates,
+                        rawPath: amapRoute.coordinates,
+                        steps: amapRoute.steps
+                    )
+                    expectedDuration = amapRoute.totalDuration
+                } else {
+                    fallbackSpeed = travelMode.defaultSpeedMetersPerSecond
+                    segmentSpeeds = []
+                    expectedDuration = amapRoute.totalDuration > 0
+                        ? amapRoute.totalDuration
+                        : (amapRoute.totalDistance / max(fallbackSpeed, 0.5))
+                }
+
                 let playbackSamples = buildPlaybackSamples(
                     from: displayCoordinates,
                     segmentSpeeds: segmentSpeeds,
@@ -1764,7 +2236,7 @@ struct LocationSimulationView: View {
                     routePlan = RouteSimulationPlan(
                         displayCoordinates: displayCoordinates,
                         distance: amapRoute.totalDistance,
-                        expectedTravelTime: amapRoute.totalDuration
+                        expectedTravelTime: expectedDuration
                     )
                     routePlaybackSamples = playbackSamples
                     isLoadingRoute = false
@@ -1779,10 +2251,10 @@ struct LocationSimulationView: View {
                     resetRouteSpeedPrefetchState()
                 }
             } catch {
-                // 高德失败:回退 Apple 路线 + Overpass 限速
+                // 高德失败:回退 Apple 路线(+ 驾车模式下 Overpass 限速)
                 await MainActor.run {
                     guard routeRequestID == requestID else { return }
-                    loadRouteWithAppleFallback(start: routeStart, end: routeEnd, requestID: requestID)
+                    loadRouteWithAppleFallback(start: routeStart, end: routeEnd, mode: travelMode, requestID: requestID)
                 }
             }
         }
@@ -1791,13 +2263,14 @@ struct LocationSimulationView: View {
     private func loadRouteWithAppleFallback(
         start routeStart: CLLocationCoordinate2D,
         end routeEnd: CLLocationCoordinate2D,
+        mode travelMode: RouteTravelMode,
         requestID: UUID
     ) {
         let request = MKDirections.Request()
         request.source = MKMapItem(placemark: MKPlacemark(coordinate: routeStart))
         request.destination = MKMapItem(placemark: MKPlacemark(coordinate: routeEnd))
         request.requestsAlternateRoutes = false
-        request.transportType = .automobile
+        request.transportType = travelMode.mkTransportType
 
         routeLoadTask = Task {
             do {
@@ -1807,7 +2280,7 @@ struct LocationSimulationView: View {
                     throw NSError(
                         domain: "RouteSimulation",
                         code: -1,
-                        userInfo: [NSLocalizedDescriptionKey: "未返回可驾驶路线。"]
+                        userInfo: [NSLocalizedDescriptionKey: "未返回有效\(travelMode.title)路线。"]
                     )
                 }
 
@@ -1815,11 +2288,36 @@ struct LocationSimulationView: View {
                     from: route.polyline.coordinateArray,
                     targetDistance: RouteSimulationDefaults.pathSamplingDistance
                 )
+                let fallbackSpeed = travelMode == .driving
+                    ? (route.expectedTravelTime > 0 ? route.distance / route.expectedTravelTime : travelMode.defaultSpeedMetersPerSecond)
+                    : travelMode.defaultSpeedMetersPerSecond
+                let expectedDuration = travelMode == .driving
+                    ? route.expectedTravelTime
+                    : (route.distance / max(fallbackSpeed, 0.5))
+
                 let routePlan = RouteSimulationPlan(
                     displayCoordinates: displayCoordinates,
                     distance: route.distance,
-                    expectedTravelTime: route.expectedTravelTime
+                    expectedTravelTime: expectedDuration
                 )
+
+                if travelMode != .driving {
+                    let playbackSamples = buildPlaybackSamples(
+                        from: displayCoordinates,
+                        segmentSpeeds: [],
+                        fallbackSpeedMetersPerSecond: fallbackSpeed
+                    )
+                    await MainActor.run {
+                        guard routeRequestID == requestID else { return }
+                        self.routePlan = routePlan
+                        self.routePlaybackSamples = playbackSamples
+                        isLoadingRoute = false
+                        if let routePolyline {
+                            position = .rect(routePolyline.boundingMapRect)
+                        }
+                    }
+                    return
+                }
 
                 await MainActor.run {
                     guard routeRequestID == requestID else { return }
@@ -1831,10 +2329,6 @@ struct LocationSimulationView: View {
                         position = .rect(routePolyline.boundingMapRect)
                     }
                 }
-
-                let fallbackSpeed = route.expectedTravelTime > 0
-                    ? route.distance / route.expectedTravelTime
-                    : 13.4
 
                 await MainActor.run {
                     guard routeRequestID == requestID else { return }
@@ -1912,6 +2406,7 @@ struct LocationSimulationView: View {
     }
 
     private func startRoutePlayback() {
+        isRoutePaused = false
         routePlaybackTask = Task {
             var lastSuccessfulCoordinate = routePlaybackSamples.first?.coordinate
 
@@ -1919,10 +2414,24 @@ struct LocationSimulationView: View {
                 try? await Task.sleep(for: .seconds(sample.delayFromPrevious))
                 guard !Task.isCancelled else { return }
 
+                // 支持导航中途暂停：原地保活直到用户点击继续
+                var pauseTicks = 0
+                while await MainActor.run(body: { self.isRoutePaused }) {
+                    guard !Task.isCancelled else { return }
+                    try? await Task.sleep(for: .milliseconds(300))
+                    pauseTicks += 1
+                    if pauseTicks >= 12, let holdCoord = lastSuccessfulCoordinate {
+                        pauseTicks = 0
+                        _ = await sendLocationUpdate(for: holdCoord)
+                    }
+                }
+                guard !Task.isCancelled else { return }
+
                 let code = await sendLocationUpdate(for: sample.coordinate)
                 guard code == 0 else {
                     await MainActor.run {
                         routePlaybackTask = nil
+                        isRoutePaused = false
                         routePlaybackCoordinate = lastSuccessfulCoordinate
                         if let lastSuccessfulCoordinate {
                             startResendLoop(with: lastSuccessfulCoordinate)
@@ -1937,11 +2446,13 @@ struct LocationSimulationView: View {
                 lastSuccessfulCoordinate = sample.coordinate
                 await MainActor.run {
                     routePlaybackCoordinate = sample.coordinate
+                    simulatedCoordinate = sample.coordinate
                 }
             }
 
             await MainActor.run {
                 routePlaybackTask = nil
+                isRoutePaused = false
                 if let lastSuccessfulCoordinate {
                     routePlaybackCoordinate = lastSuccessfulCoordinate
                     startResendLoop(with: lastSuccessfulCoordinate)
