@@ -963,25 +963,20 @@ struct LocationSimulationView: View {
         .padding(.horizontal, 16)
     }
 
-    private var searchToolbarWidth: CGFloat {
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        let activeScene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
-        let width = activeScene?.windows.first(where: \.isKeyWindow)?.bounds.width
-            ?? activeScene?.windows.first?.bounds.width
-            ?? 390
-        return max(width - 32, 220)
-    }
-
-    /// 顶部搜索栏底边在物理屏幕上的固定纵坐标（状态栏安全区 + 内联导航栏高度），
-    /// 键盘弹出时不会像 SwiftUI 导航栏内容区那样发生 27pt 安全区收窄。
-    private var topToolbarBottomOffset: CGFloat {
+    /// 状态栏顶部安全区高度（用于悬浮搜索框与搜索结果浮层锚定，不受键盘影响）
+    private var statusBarTopInset: CGFloat {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         let activeScene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
         let keyWindow = activeScene?.windows.first(where: \.isKeyWindow) ?? activeScene?.windows.first
-        let statusBarTop = keyWindow?.safeAreaInsets.top ?? 59
-        let isLandscape = (keyWindow?.bounds.width ?? 0) > (keyWindow?.bounds.height ?? 1)
-        let navBarHeight: CGFloat = isLandscape ? 32 : 44
-        return statusBarTop + navBarHeight
+        return keyWindow?.safeAreaInsets.top ?? 59
+    }
+
+    private var floatingSearchBarTopOffset: CGFloat {
+        statusBarTopInset + 4
+    }
+
+    private var topToolbarBottomOffset: CGFloat {
+        floatingSearchBarTopOffset + 44
     }
 
     private var cellularNetworkWarningOverlay: some View {
@@ -1034,10 +1029,7 @@ struct LocationSimulationView: View {
 
     var body: some View {
         mapStack
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                searchToolbar
-            }
+            .toolbar(.hidden, for: .navigationBar)
             .alert(alertTitle, isPresented: $showAlert) {
                 Button("确定", role: .cancel) { }
             } message: {
@@ -1181,23 +1173,31 @@ struct LocationSimulationView: View {
             .ignoresSafeArea(.keyboard, edges: .bottom)
             .zIndex(1)
 
-            // 顶部就绪/模拟中胶囊（全屏层锚定在搜索框底边下方 18pt，键盘弹出 0px 位移）
+            // 顶部悬浮液态玻璃搜索框（直接盖在地图上，彻底去除系统导航栏顶部半透明模糊遮罩）
+            floatingSearchBar
+                .padding(.horizontal, 16)
+                .padding(.top, floatingSearchBarTopOffset)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .ignoresSafeArea()
+                .zIndex(15)
+
+            // 顶部就绪/模拟中胶囊（全屏层锚定在搜索框底边下方 14pt，键盘弹出 0px 位移）
             ReadinessStatusPill(state: readinessState) {
                 playButtonHaptic()
                 showReadinessSheet = true
             }
             .padding(.leading, 16)
-            .padding(.top, topToolbarBottomOffset + 18)
+            .padding(.top, topToolbarBottomOffset + 14)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .ignoresSafeArea()
             .opacity(isSearchOverlayVisible ? 0.15 : 1)
             .allowsHitTesting(!isSearchOverlayVisible)
             .zIndex(2)
 
-            // 顶层：搜索结果浮层（锚定搜索框底边下方 12pt，压在胶囊上方并避让键盘）
+            // 顶层：搜索结果浮层（锚定搜索框底边下方 10pt，压在胶囊上方并避让键盘）
             if isSearchOverlayVisible {
                 GeometryReader { geo in
-                    let topOffset = topToolbarBottomOffset + 12
+                    let topOffset = topToolbarBottomOffset + 10
                     let usableHeight = max(geo.size.height - topOffset - mapKeyboardHeight - 16, 180)
                     searchResultsOverlay(maxAvailableHeight: usableHeight)
                         .padding(.top, topOffset)
@@ -1302,31 +1302,31 @@ struct LocationSimulationView: View {
 
     // MARK: - Bookmarks
 
-    private var searchToolbar: some ToolbarContent {
-        ToolbarItem(placement: .principal) {
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(.secondary)
+    private var floatingSearchBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(.secondary)
 
-                SearchToolbarTextField(
-                    placeholder: "搜索地点或坐标…",
-                    text: $searchText,
-                    isFocused: $searchFieldFocused,
-                    onSubmit: {
-                        submitSearchQuery()
-                    },
-                    onClear: {
-                        searchCompleter.results = []
-                    }
-                )
-            }
-            .padding(.horizontal, 14)
-            .frame(width: searchToolbarWidth, height: 38)
-            .modifier(GlassPillButtonModifier())
-            .onChange(of: searchText) { _, newValue in
-                searchCompleter.update(query: newValue)
-            }
+            SearchToolbarTextField(
+                placeholder: "搜索地点或坐标…",
+                text: $searchText,
+                isFocused: $searchFieldFocused,
+                onSubmit: {
+                    submitSearchQuery()
+                },
+                onClear: {
+                    searchCompleter.results = []
+                }
+            )
+            .frame(height: 36)
+        }
+        .padding(.horizontal, 14)
+        .frame(maxWidth: .infinity)
+        .frame(height: 44)
+        .modifier(GlassPillButtonModifier())
+        .onChange(of: searchText) { _, newValue in
+            searchCompleter.update(query: newValue)
         }
     }
 
