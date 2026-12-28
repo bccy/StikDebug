@@ -2627,9 +2627,9 @@ private struct RouteSearchSheet: View {
 
     var body: some View {
         NavigationStack {
-            // 内容包在 ScrollView:可滚动内容不会触发键盘顶全屏
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 0) {
+                // 上方固定输入区：起点与终点始终固定，不随下方搜索结果一起滑动
+                VStack(alignment: .leading, spacing: 14) {
                     routeField(
                         title: "起点",
                         icon: "circle.fill",
@@ -2655,52 +2655,68 @@ private struct RouteSearchSheet: View {
                             .font(.footnote)
                             .foregroundStyle(.red)
                     }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+                .padding(.bottom, 10)
 
+                Divider()
+                    .opacity(activeResults.isEmpty ? 0 : 0.45)
+
+                // 下方唯一滚动区：搜索结果独立上下滑动，避免嵌套 ScrollView 抢手势
+                ScrollView {
                     if isResolvingSelection {
-                        ProgressView("正在解析位置…")
-                            .font(.footnote)
+                        HStack {
+                            ProgressView("正在解析位置…")
+                                .font(.footnote)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
                     } else if !activeResults.isEmpty {
-                        ScrollView {
-                            LazyVStack(spacing: 0) {
-                                ForEach(Array(activeResults.enumerated()), id: \.offset) { index, result in
-                                    Button {
-                                        resolve(result)
-                                    } label: {
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(result.title)
-                                                .font(.subheadline)
-                                                .foregroundStyle(.primary)
+                        LazyVStack(spacing: 0) {
+                            ForEach(Array(activeResults.enumerated()), id: \.offset) { index, result in
+                                Button {
+                                    resolve(result)
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(result.title)
+                                            .font(.subheadline)
+                                            .foregroundStyle(.primary)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                        if !result.subtitle.isEmpty {
+                                            Text(result.subtitle)
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
                                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                            if !result.subtitle.isEmpty {
-                                                Text(result.subtitle)
-                                                    .font(.caption)
-                                                    .foregroundStyle(.secondary)
-                                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                            }
                                         }
-                                        .padding(.vertical, 10)
-                                        .padding(.horizontal, 12)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .contentShape(Rectangle())
                                     }
-                                    .buttonStyle(.plain)
+                                    .padding(.vertical, 10)
+                                    .padding(.horizontal, 16)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
 
-                                    if index < activeResults.count - 1 {
-                                        Divider()
-                                    }
+                                if index < activeResults.count - 1 {
+                                    Divider()
+                                        .padding(.leading, 16)
                                 }
                             }
                         }
-                        .frame(maxHeight: 260)
+                        .padding(.vertical, 4)
                     } else {
                         Text("搜索起点和终点来生成路线。")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
                     }
                 }
-                .padding(16)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .scrollDismissesKeyboard(.interactively)
             }
-            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("模拟导航")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -2720,8 +2736,9 @@ private struct RouteSearchSheet: View {
                 }
             }
         }
-        // 高度随内容自适应(搜索结果显示时变高),最多 92%
+        // 锁定在液态玻璃安全高度内，防止有搜索结果时点击输入框被键盘顶成全屏实心背景
         .presentationDetents([.height(sheetHeight)])
+        .presentationDragIndicator(.visible)
         .sheet(isPresented: $showBookmarkPicker) {
             bookmarkPickerSheet
         }
@@ -2754,18 +2771,19 @@ private struct RouteSearchSheet: View {
     }
 
     private var sheetHeight: CGFloat {
-        // 键盘弹出:直接取"可用高度−键盘"的 92% 为极限,高度最大化且不触发全屏;
-        // 键盘高度尚未上报时按最小估算,防止短暂按 0 计算导致顶满
+        let screenHeight = availableScreenHeight()
         if focusedField != nil {
-            let keyboard = max(keyboardHeight, 260)
-            return max((availableScreenHeight() - keyboard) * 0.92, 220)
+            // 键盘弹出时系统会上移整个 Sheet，严格预留顶部地图视野，杜绝撞顶转实心背景
+            let keyboard = max(keyboardHeight, 320)
+            let safeGlassBudget = max(screenHeight - keyboard - 160, 240)
+            return min(safeGlassBudget, 350)
         }
-        // 键盘收起:按内容自适应(搜索结果显示时变高),最多 92%
+        // 键盘收起时也限制高度上限，确保再次点击输入框弹出键盘瞬间 (H + 键盘) 不撞顶变实心
         let resultsHeight: CGFloat = activeResults.isEmpty
             ? 0
-            : min(CGFloat(activeResults.count) * 44, 260)
-        let hintHeight: CGFloat = (errorMessage == nil && activeResults.isEmpty && !isResolvingSelection) ? 30 : 0
-        return min(300 + resultsHeight + hintHeight, availableScreenHeight() * 0.92)
+            : min(CGFloat(activeResults.count) * 50, 145)
+        let desiredHeight = activeResults.isEmpty ? 280 : (255 + resultsHeight)
+        return min(desiredHeight, min(screenHeight * 0.46, 400))
     }
 
     private func routeField(
@@ -2947,6 +2965,7 @@ private struct RouteSearchSheet: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
                     }
                     .listStyle(.insetGrouped)
@@ -3090,6 +3109,7 @@ struct BookmarksView: View {
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .listRowBackground(Color.clear)
                             .listRowSeparator(.hidden)
                             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                                 Button(role: .destructive) {
