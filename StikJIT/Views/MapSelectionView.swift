@@ -29,6 +29,7 @@ private struct CoordinateSnapshot: Equatable {
 private struct RouteSearchSelection {
     let title: String
     let coordinate: CLLocationCoordinate2D
+    var address: String? = nil
 }
 
 private enum RouteSearchField {
@@ -1440,7 +1441,7 @@ struct LocationSimulationView: View {
     }
 
     private var bookmarksSheetHeight: CGFloat {
-        let rowHeight: CGFloat = 60
+        let rowHeight: CGFloat = 50
         let headerHeight: CGFloat = 84
         let maxHeight = availableScreenHeight() * 0.92
         let contentHeight = bookmarks.isEmpty
@@ -2495,6 +2496,10 @@ private struct RouteSearchSheet: View {
     @State private var endQuery: String
     @State private var startSelection: RouteSearchSelection?
     @State private var endSelection: RouteSearchSelection?
+    @State private var isResolvingStartAddress = false
+    @State private var isResolvingEndAddress = false
+    @State private var startAddressRequestID = UUID()
+    @State private var endAddressRequestID = UUID()
     @State private var isResolvingSelection = false
     @State private var errorMessage: String?
     @FocusState private var focusedField: RouteSearchField?
@@ -2611,7 +2616,7 @@ private struct RouteSearchSheet: View {
                 .padding(16)
             }
             .scrollDismissesKeyboard(.interactively)
-            .navigationTitle("模拟路线")
+            .navigationTitle("模拟导航")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -2649,6 +2654,12 @@ private struct RouteSearchSheet: View {
             keyboardHeight = 0
         }
         .onAppear {
+            if let start = startSelection, (start.address?.isEmpty ?? true) {
+                resolveAddress(for: start.coordinate, field: .start)
+            }
+            if let end = endSelection, (end.address?.isEmpty ?? true) {
+                resolveAddress(for: end.coordinate, field: .end)
+            }
             if startSelection == nil {
                 focusedField = .start
             } else if endSelection == nil {
@@ -2740,10 +2751,22 @@ private struct RouteSearchSheet: View {
             .padding(.horizontal, 2)
             .padding(.vertical, 4)
 
+            let resolvingThisField = (field == .start ? isResolvingStartAddress : isResolvingEndAddress)
             if let selection {
-                Text(String(format: "%.5f, %.5f", selection.coordinate.latitude, selection.coordinate.longitude))
-                    .font(.caption.monospaced())
-                    .foregroundStyle(.secondary)
+                if let address = selection.address, !address.isEmpty {
+                    Text(address)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                } else if resolvingThisField {
+                    HStack(spacing: 6) {
+                        ProgressView()
+                            .controlSize(.mini)
+                        Text("正在获取地址…")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
             }
         }
     }
@@ -2754,19 +2777,81 @@ private struct RouteSearchSheet: View {
             return
         }
         startQuery = "当前位置"
-        startSelection = RouteSearchSelection(title: "当前位置", coordinate: location)
+        startSelection = RouteSearchSelection(title: "当前位置", coordinate: location, address: nil)
         startCompleter.results = []
         errorMessage = nil
         focusedField = .end
+        resolveAddress(for: location, field: .start)
     }
 
     private func applyBookmarkAsEnd(_ bookmark: LocationBookmark) {
         endQuery = bookmark.name
-        endSelection = RouteSearchSelection(title: bookmark.name, coordinate: bookmark.coordinate)
+        endSelection = RouteSearchSelection(title: bookmark.name, coordinate: bookmark.coordinate, address: nil)
         endCompleter.results = []
         errorMessage = nil
         showBookmarkPicker = false
         focusedField = nil
+        resolveAddress(for: bookmark.coordinate, field: .end)
+    }
+
+    private func resolveAddress(for coordinate: CLLocationCoordinate2D, field: RouteSearchField) {
+        let requestID = UUID()
+        if field == .start {
+            startAddressRequestID = requestID
+            isResolvingStartAddress = true
+        } else {
+            endAddressRequestID = requestID
+            isResolvingEndAddress = true
+        }
+
+        Task {
+            let resolvedText: String?
+            if let amapPlace = await AmapRouteService.reverseGeocode(coordinate: coordinate) {
+                let parts = [amapPlace.title, amapPlace.subtitle].filter { !$0.isEmpty }
+                resolvedText = parts.isEmpty ? nil : parts.joined(separator: " · ")
+            } else {
+                resolvedText = await withCheckedContinuation { continuation in
+                    let location = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
+                    CLGeocoder().reverseGeocodeLocation(location) { placemarks, _ in
+                        guard let placemark = placemarks?.first else {
+                            continuation.resume(returning: nil)
+                            return
+                        }
+                        let parts = [
+                            placemark.locality,
+                            placemark.subLocality,
+                            placemark.thoroughfare,
+                            placemark.name
+                        ]
+                        .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                        .filter { !$0.isEmpty }
+                        var unique: [String] = []
+                        for part in parts where !unique.contains(part) {
+                            unique.append(part)
+                        }
+                        continuation.resume(returning: unique.isEmpty ? nil : unique.joined(separator: " "))
+                    }
+                }
+            }
+
+            await MainActor.run {
+                if field == .start {
+                    guard startAddressRequestID == requestID else { return }
+                    isResolvingStartAddress = false
+                    if var current = startSelection, let resolvedText, !resolvedText.isEmpty {
+                        current.address = resolvedText
+                        startSelection = current
+                    }
+                } else {
+                    guard endAddressRequestID == requestID else { return }
+                    isResolvingEndAddress = false
+                    if var current = endSelection, let resolvedText, !resolvedText.isEmpty {
+                        current.address = resolvedText
+                        endSelection = current
+                    }
+                }
+            }
+        }
     }
 
     private var bookmarkPickerSheet: some View {
@@ -2786,15 +2871,17 @@ private struct RouteSearchSheet: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(bookmark.name)
                                     .foregroundStyle(.primary)
-                                Text(String(format: "%.6f, %.6f", bookmark.latitude, bookmark.longitude))
-                                    .font(.caption.monospaced())
-                                    .foregroundStyle(.secondary)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
                     }
+                    .listStyle(.plain)
+                    .contentMargins(.top, 0, for: .scrollContent)
+                    .scrollContentBackground(.hidden)
                 }
             }
             .navigationTitle("选择收藏地址")
@@ -2812,8 +2899,8 @@ private struct RouteSearchSheet: View {
     }
 
     private var bookmarkPickerHeight: CGFloat {
-        let rowHeight: CGFloat = 60
-        let headerHeight: CGFloat = 120
+        let rowHeight: CGFloat = 52
+        let headerHeight: CGFloat = 84
         let maxHeight = availableScreenHeight() * 0.92
         let contentHeight = bookmarks.isEmpty
             ? 220
@@ -2854,15 +2941,24 @@ private struct RouteSearchSheet: View {
 
                 let name = item.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 let title = name.isEmpty ? completion.title : name
-                let selection = RouteSearchSelection(title: title, coordinate: item.placemark.coordinate)
+                let subtitleText = completion.subtitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                let fallbackAddress = item.placemark.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let resolvedAddress = !subtitleText.isEmpty ? subtitleText : (fallbackAddress.isEmpty ? nil : fallbackAddress)
+                let selection = RouteSearchSelection(
+                    title: title,
+                    coordinate: item.placemark.coordinate,
+                    address: resolvedAddress
+                )
 
                 switch field {
                 case .start:
+                    isResolvingStartAddress = false
                     startSelection = selection
                     startQuery = title
                     startCompleter.results = []
                     focusedField = .end
                 case .end:
+                    isResolvingEndAddress = false
                     endSelection = selection
                     endQuery = title
                     endCompleter.results = []
@@ -2905,15 +3001,11 @@ struct BookmarksView: View {
                             Button {
                                 onSelect(bookmark)
                             } label: {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(bookmark.name)
-                                        .foregroundStyle(.primary)
-                                    Text(String(format: "%.6f, %.6f", bookmark.latitude, bookmark.longitude))
-                                        .font(.caption.monospaced())
-                                        .foregroundStyle(.secondary)
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .contentShape(Rectangle())
+                                Text(bookmark.name)
+                                    .foregroundStyle(.primary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.vertical, 4)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                             .listRowBackground(Color.clear)
