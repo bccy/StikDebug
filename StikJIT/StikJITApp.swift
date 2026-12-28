@@ -51,7 +51,9 @@ struct HeartbeatApp: App {
         case .active:
             if shouldAttemptTunnelReconnect {
                 shouldAttemptTunnelReconnect = false
-                startTunnelInBackground(showErrorUI: false)
+                if !PendingCellularSimulationCoordinator.shared.hasPendingOrRunning {
+                    startTunnelInBackground(showErrorUI: false)
+                }
             }
         default:
             break

@@ -185,7 +185,7 @@ enum LocationReadinessState {
         case .checking:
             return "正在检测本机回环连通性与内置定位服务状态。"
         case .cellularBlocked:
-            return "蜂窝移动数据下启动模拟需先短暂开启飞行模式，定位生效后即可关闭飞行模式。"
+            return "蜂窝移动数据下启动模拟需先短暂关闭蜂窝或开启飞行模式，定位生效后即可恢复。"
         case .needsPairing:
             return "请先导入本机配对文件，否则无法建立设备隧道。"
         case .disconnected:
@@ -261,7 +261,7 @@ struct ReadinessDetailSheet: View {
             return "Wi-Fi（正常）"
         }
         if usesCellular {
-            return "移动数据（需先开飞行模式）"
+            return "移动数据（需临时关蜂窝 / 飞行模式）"
         }
         return "飞行模式 / 离线（可模拟）"
     }
@@ -390,6 +390,184 @@ struct ReadinessDetailSheet: View {
                 .foregroundStyle(isGood ? Color.secondary : Color.orange)
                 .multilineTextAlignment(.trailing)
         }
+    }
+}
+
+// MARK: - 蜂窝数据居中悬浮液态玻璃引导卡
+
+struct CellularSimulationGuideCard: View {
+    let phase: CellularGuidePhase
+    let isVPNReady: Bool
+    let isVPNConnecting: Bool
+    let hasInstalledShortcut: Bool
+    let onInstallShortcut: () -> Void
+    let onRunShortcut: () -> Void
+    let onDismiss: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            switch phase {
+            case .waitingForOffline:
+                waitingForOfflineContent
+            case .applying:
+                applyingContent
+            case .waitingForRestore:
+                waitingForRestoreContent
+            }
+        }
+        .padding(20)
+        .frame(maxWidth: 336)
+        .modifier(GlassCardModifier(cornerRadius: 28))
+        .animation(.spring(response: 0.30, dampingFraction: 0.86), value: phase)
+        .animation(.spring(response: 0.28, dampingFraction: 0.86), value: hasInstalledShortcut)
+    }
+
+    private var waitingForOfflineContent: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 12) {
+                ZStack {
+                    Circle()
+                        .fill(Color.blue.opacity(0.16))
+                        .frame(width: 38, height: 38)
+                    Image(systemName: "airplane")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(.blue)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("移动数据定位")
+                        .font(.headline.weight(.semibold))
+
+                    HStack(spacing: 5) {
+                        if isVPNReady {
+                            Circle()
+                                .fill(Color.green)
+                                .frame(width: 7, height: 7)
+                            Text("回环已就绪")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } else if isVPNConnecting {
+                            ProgressView()
+                                .controlSize(.mini)
+                            Text("正在预热回环…")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Circle()
+                                .fill(Color.orange)
+                                .frame(width: 7, height: 7)
+                            Text("正在准备回环…")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
+                Spacer(minLength: 8)
+
+                dismissCircleButton
+            }
+
+            Text(hasInstalledShortcut
+                 ? "点击下方按钮一键自动切网完成定位，也可手动关闭蜂窝或开启飞行模式。"
+                 : "首次请先导入快捷指令，之后一键自动开关蜂窝完成定位；也可手动切网。")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if hasInstalledShortcut {
+                Button(action: onRunShortcut) {
+                    Label("一键切网定位", systemImage: "bolt.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity)
+                }
+                .nativePrimaryButton(tint: .blue, controlSize: .large)
+            } else {
+                HStack(spacing: 10) {
+                    Button(action: onInstallShortcut) {
+                        Label("导入指令", systemImage: "square.and.arrow.down")
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                    }
+                    .nativeSecondaryButton(tint: .blue, controlSize: .large)
+                    .fixedSize(horizontal: true, vertical: false)
+
+                    Button(action: onRunShortcut) {
+                        Label("一键切网", systemImage: "bolt.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .nativePrimaryButton(tint: .blue, controlSize: .large)
+                }
+            }
+        }
+    }
+
+    private var applyingContent: some View {
+        VStack(spacing: 12) {
+            ProgressView()
+                .controlSize(.regular)
+            Text("正在写入模拟位置…")
+                .font(.headline.weight(.semibold))
+            Text("请保持当前网络状态，即将自动恢复")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 12)
+    }
+
+    private var waitingForRestoreContent: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 12) {
+                ZStack {
+                    Circle()
+                        .fill(Color.green.opacity(0.16))
+                        .frame(width: 38, height: 38)
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 19, weight: .semibold))
+                        .foregroundStyle(.green)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("定位已生效")
+                        .font(.headline.weight(.semibold))
+
+                    HStack(spacing: 5) {
+                        ProgressView()
+                            .controlSize(.mini)
+                        Text("恢复网络后自动关闭")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Spacer(minLength: 8)
+
+                dismissCircleButton
+            }
+
+            Button(action: onDismiss) {
+                Text("完成")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+            }
+            .nativePrimaryButton(tint: .green, controlSize: .large)
+        }
+    }
+
+    private var dismissCircleButton: some View {
+        Button(action: onDismiss) {
+            Image(systemName: "xmark")
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(.secondary)
+                .frame(width: 30, height: 30)
+                .background(Color.primary.opacity(0.08), in: Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("关闭")
     }
 }
 

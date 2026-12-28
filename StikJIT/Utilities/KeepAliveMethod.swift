@@ -23,9 +23,9 @@ enum KeepAliveMethod: String, CaseIterable, Identifiable {
     var description: String {
         switch self {
         case .backgroundLocation:
-            return "抗打断最强，不受通话、语音或游戏音频影响；仅后台模拟或配对时低功耗运行（需「始终」定位权限）。"
+            return "需始终定位"
         case .silentAudio:
-            return "无需「始终」定位权限，仅在后台模拟或配对期间播放无声音频维持运行，前台与待机自动关闭。"
+            return "免定位权限"
         }
     }
 

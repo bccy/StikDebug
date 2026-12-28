@@ -9,17 +9,17 @@ import SwiftUI
 
 struct MainTabView: View {
     private static let locationTag = "location"
-    private static let settingsTag = "settings"
     private static let actionRouteTag = "action-route"
     private static let actionBookmarksTag = "action-bookmarks"
     private static let actionSearchTag = "action-search"
+    private static let actionSettingsTag = "action-settings"
 
     @State private var selection: String = Self.locationTag
-    @State private var activeTab: String = Self.locationTag
 
     @State private var showBookmarks = false
     @State private var showRouteSearch = false
     @State private var searchRequested = false
+    @State private var showSettings = false
 
     var body: some View {
         TabView(selection: $selection) {
@@ -27,7 +27,8 @@ struct MainTabView: View {
                 LocationSimulationView(
                     showBookmarks: $showBookmarks,
                     showRouteSearch: $showRouteSearch,
-                    searchRequested: $searchRequested
+                    searchRequested: $searchRequested,
+                    showSettings: $showSettings
                 )
             }
             .tabItem { Label("位置", systemImage: "location") }
@@ -48,43 +49,30 @@ struct MainTabView: View {
                 .tabItem { Label("搜索", systemImage: "magnifyingglass") }
                 .tag(Self.actionSearchTag)
 
-            SettingsView()
+            Color.clear
                 .tabItem { Label("设置", systemImage: "gearshape.fill") }
-                .tag(Self.settingsTag)
+                .tag(Self.actionSettingsTag)
         }
         .onChange(of: selection) { _, newValue in
             switch newValue {
             case Self.actionRouteTag:
                 selection = Self.locationTag
-                activeTab = Self.locationTag
                 playButtonHaptic()
                 showRouteSearch = true
             case Self.actionBookmarksTag:
                 selection = Self.locationTag
-                activeTab = Self.locationTag
                 playButtonHaptic()
                 showBookmarks = true
             case Self.actionSearchTag:
                 selection = Self.locationTag
-                activeTab = Self.locationTag
                 playButtonHaptic()
                 searchRequested = true
+            case Self.actionSettingsTag:
+                selection = Self.locationTag
+                playButtonHaptic()
+                showSettings = true
             default:
-                activeTab = newValue
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .showPairingFilePicker)) { _ in
-            guard selection != Self.settingsTag else { return }
-            selection = Self.settingsTag
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                NotificationCenter.default.post(name: .showPairingFilePicker, object: nil)
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .showOnDevicePairing)) { _ in
-            guard selection != Self.settingsTag else { return }
-            selection = Self.settingsTag
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                NotificationCenter.default.post(name: .showOnDevicePairing, object: nil)
+                break
             }
         }
     }

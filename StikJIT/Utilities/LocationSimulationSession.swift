@@ -119,6 +119,39 @@ final class LocationSimulationSession: ObservableObject {
         beginKeepAlive()
         startResendLoop(with: coordinate, title: title, subtitle: subtitle)
         startOrUpdatePointLiveActivity(coordinate: coordinate, title: title)
+        // 首次冷建隧道或网络切换瞬间，iOS locationd 偶发忽略首帧坐标；0.5 秒后补发一次热通道确认帧确保立即生效
+        scheduleImmediateReinforce(for: coordinate, delay: 0.5)
+    }
+
+    /// 供蜂窝恢复瞬间等网络切换场景在已有热隧道上补发一次坐标，防止 locationd 回弹到基站位置
+    func reinforceCurrentPointSimulation(delay: TimeInterval = 0.35) {
+        guard !isRouteRunning, let coord = simulatedCoordinate else { return }
+        scheduleImmediateReinforce(for: coord, delay: delay)
+    }
+
+    private func scheduleImmediateReinforce(for coordinate: CLLocationCoordinate2D, delay: TimeInterval) {
+        let ip = deviceIP
+        let path = pairingFilePath
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self,
+                  !self.isRouteRunning,
+                  let current = self.simulatedCoordinate,
+                  abs(current.latitude - coordinate.latitude) < 1e-6,
+                  abs(current.longitude - coordinate.longitude) < 1e-6 else {
+                return
+            }
+            // 先下发约 1 米的微偏移坐标打破 locationd / MapKit 对相同经纬度的去重过滤，
+            // 间隔 180ms 再落回精确目标坐标，等效于自动触发一次「更新位置」。
+            let nudged = CLLocationCoordinate2D(
+                latitude: current.latitude + 0.000012,
+                longitude: current.longitude + 0.000012
+            )
+            LocationSimulationCommandQueue.shared.async {
+                _ = Self.sendSingleLocationUpdate(coordinate: nudged, deviceIP: ip, pairingFilePath: path)
+                Thread.sleep(forTimeInterval: 0.18)
+                _ = Self.sendSingleLocationUpdate(coordinate: current, deviceIP: ip, pairingFilePath: path)
+            }
+        }
     }
 
     func updatePointTitle(_ title: String, subtitle: String) {

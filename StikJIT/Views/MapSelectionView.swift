@@ -351,9 +351,13 @@ final class CurrentLocationProvider: NSObject, ObservableObject, CLLocationManag
         manager.desiredAccuracy = kCLLocationAccuracyBest
     }
 
-    func requestCurrentLocation(completion: @escaping (CLLocation?) -> Void) {
+    func requestCurrentLocation(
+        desiredAccuracy: CLLocationAccuracy = kCLLocationAccuracyBest,
+        completion: @escaping (CLLocation?) -> Void
+    ) {
         self.completion?(nil)
         self.completion = completion
+        manager.desiredAccuracy = desiredAccuracy
 
         switch manager.authorizationStatus {
         case .notDetermined:
@@ -409,6 +413,10 @@ final class NetworkPathObserver: ObservableObject {
             Task { @MainActor in
                 self?.usesCellular = cellular
                 self?.usesWiFi = wifi
+                PendingCellularSimulationCoordinator.shared.updateNetworkState(
+                    usesCellular: cellular,
+                    usesWiFi: wifi
+                )
             }
         }
         monitor.start(queue: queue)
@@ -423,11 +431,13 @@ private final class MapHeadingProvider: NSObject, ObservableObject, CLLocationMa
     @Published var heading: CLLocationDirection = 0
     @Published var userLocation: CLLocationCoordinate2D?
     private let manager = CLLocationManager()
+    private var restoreBestAccuracyWorkItem: DispatchWorkItem?
 
     override init() {
         super.init()
         manager.delegate = self
         manager.headingOrientation = .portrait
+        manager.desiredAccuracy = kCLLocationAccuracyBest
     }
 
     func start() {
@@ -436,8 +446,33 @@ private final class MapHeadingProvider: NSObject, ObservableObject, CLLocationMa
     }
 
     func stop() {
+        restoreBestAccuracyWorkItem?.cancel()
+        restoreBestAccuracyWorkItem = nil
         manager.stopUpdatingHeading()
         manager.stopUpdatingLocation()
+    }
+
+    /// 停止模拟瞬间先降档为百米级并重启连续定位，迫使 iOS 通过 Wi-Fi/基站 0.5–1.5s 极速吐出当前真实位置；
+    /// 收到首帧真实位置（或最晚 3 秒后）再升回最高精度精修。
+    func kickstartFastRealLocationWakeup() {
+        restoreBestAccuracyWorkItem?.cancel()
+        manager.stopUpdatingLocation()
+        manager.desiredAccuracy = kCLLocationAccuracyHundredMeters
+        manager.startUpdatingLocation()
+
+        let workItem = DispatchWorkItem { [weak self] in
+            self?.restoreBestAccuracy()
+        }
+        restoreBestAccuracyWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0, execute: workItem)
+    }
+
+    func restoreBestAccuracy() {
+        restoreBestAccuracyWorkItem?.cancel()
+        restoreBestAccuracyWorkItem = nil
+        if manager.desiredAccuracy != kCLLocationAccuracyBest {
+            manager.desiredAccuracy = kCLLocationAccuracyBest
+        }
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateHeading newHeading: CLHeading) {
@@ -532,11 +567,11 @@ private struct SystemCompassView: UIViewRepresentable {
     }
 
     // 按模式设置内部 MKMapView 的跟踪模式:
-    // followWithHeading 时系统自动绘制蓝色朝向扇形
-    static func applyUserTrackingMode(_ mode: MKUserTrackingMode) {
+    // followWithHeading 时系统自动绘制蓝色朝向扇形，默认启用原生平滑动画避免硬切闪现
+    static func applyUserTrackingMode(_ mode: MKUserTrackingMode, animated: Bool = true) {
         guard let mapView = findMapViewInApp() else { return }
         if mapView.userTrackingMode != mode {
-            mapView.userTrackingMode = mode
+            mapView.setUserTrackingMode(mode, animated: animated)
         }
     }
 
@@ -567,15 +602,18 @@ struct LocationSimulationView: View {
     @Binding var showBookmarks: Bool
     @Binding var showRouteSearch: Bool
     @Binding var searchRequested: Bool
+    @Binding var showSettings: Bool
 
     init(
         showBookmarks: Binding<Bool>,
         showRouteSearch: Binding<Bool>,
-        searchRequested: Binding<Bool> = .constant(false)
+        searchRequested: Binding<Bool> = .constant(false),
+        showSettings: Binding<Bool> = .constant(false)
     ) {
         _showBookmarks = showBookmarks
         _showRouteSearch = showRouteSearch
         _searchRequested = searchRequested
+        _showSettings = showSettings
     }
 
     @Environment(\.scenePhase) private var scenePhase
@@ -595,7 +633,11 @@ struct LocationSimulationView: View {
     @State private var isBusy = false
     @State private var isLoadingRoute = false
     @State private var showAlert = false
-    @State private var showCellularNetworkWarning = false
+    @AppStorage("cellularShortcutInstalled") private var hasInstalledCellularShortcut = false
+    @State private var showCellularGuide = false
+    @State private var cellularGuidePhase: CellularGuidePhase = .waitingForOffline
+    @State private var cellularAutoResumeTask: Task<Void, Never>?
+    @State private var awaitingShortcutReturn = false
     @State private var alertTitle = ""
     @State private var alertMessage = ""
     @State private var alertSuggestsRepairing = false
@@ -625,6 +667,8 @@ struct LocationSimulationView: View {
     @State private var isManualRoute = false
     @State private var showReadinessSheet = false
     @State private var isRefreshingReadiness = false
+    @State private var settingsPendingAction: SettingsPendingAction?
+    @State private var pairingRefreshToken = UUID()
     @State private var mapKeyboardHeight: CGFloat = 0
     @State private var navigationSearchPin: NavigationSearchPin?
 
@@ -638,7 +682,8 @@ struct LocationSimulationView: View {
     }
 
     private var pairingExists: Bool {
-        FileManager.default.fileExists(atPath: pairingFilePath)
+        _ = pairingRefreshToken
+        return FileManager.default.fileExists(atPath: pairingFilePath)
     }
 
     private var deviceIP: String {
@@ -1013,54 +1058,6 @@ struct LocationSimulationView: View {
         floatingSearchBarTopOffset + 44
     }
 
-    private var cellularNetworkWarningOverlay: some View {
-        ZStack {
-            Color.black.opacity(0.42)
-                .ignoresSafeArea()
-
-            VStack(spacing: 18) {
-                ZStack {
-                    Circle()
-                        .fill(.orange.opacity(0.18))
-                        .frame(width: 78, height: 78)
-                    Image(systemName: "antenna.radiowaves.left.and.right.slash")
-                        .font(.system(size: 36, weight: .bold))
-                        .foregroundStyle(.orange)
-                }
-
-                Text("当前网络不可修改位置")
-                    .font(.title3.bold())
-                    .multilineTextAlignment(.center)
-
-                Text("移动数据下使用位置模拟需要先开启飞行模式，位置修改完毕后关闭飞行模式即可。")
-                    .font(.body)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .lineSpacing(4)
-
-                Button {
-                    showCellularNetworkWarning = false
-                } label: {
-                    Text("我知道了")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(.orange)
-            }
-            .padding(24)
-            .frame(maxWidth: 340)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
-                    .strokeBorder(.orange.opacity(0.35), lineWidth: 1)
-            )
-            .shadow(color: .black.opacity(0.28), radius: 28, x: 0, y: 12)
-            .padding(.horizontal, 24)
-        }
-    }
-
     var body: some View {
         mapStack
             .toolbar(.hidden, for: .navigationBar)
@@ -1090,10 +1087,6 @@ struct LocationSimulationView: View {
             } message: {
                 Text("为这个位置输入一个名称。")
             }
-            .fullScreenCover(isPresented: $showCellularNetworkWarning) {
-                cellularNetworkWarningOverlay
-                    .presentationBackground(.clear)
-            }
             .sheet(isPresented: $showBookmarks) {
                 bookmarksSheet
             }
@@ -1106,11 +1099,36 @@ struct LocationSimulationView: View {
             .sheet(isPresented: $showReadinessSheet) {
                 readinessSheet
             }
+            .sheet(isPresented: $showSettings) {
+                settingsSheet
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .showPairingFilePicker)) { _ in
+                presentSettings(for: .importPairingFile)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .showOnDevicePairing)) { _ in
+                presentSettings(for: .openOnDevicePairing)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .pairingFileImported)) { _ in
+                pairingRefreshToken = UUID()
+                refreshReadinessStatus()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .pairingFileRemoved)) { _ in
+                pairingRefreshToken = UUID()
+                refreshReadinessStatus()
+            }
             .onAppear {
                 loadBookmarks()
                 restoreActiveSimulationState()
                 headingProvider.start()
                 refreshReadinessStatus()
+                PendingCellularSimulationCoordinator.shared.onExecutionBegan = {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                        cellularGuidePhase = .applying
+                    }
+                }
+                PendingCellularSimulationCoordinator.shared.onExecutionFinished = { succeeded in
+                    handleCellularExecutionFinished(success: succeeded)
+                }
                 // 预热真实定位缓存:主动请求一次定位,确保停止模拟后能立即回位
                 if simulatedCoordinate == nil {
                     currentLocationProvider.requestCurrentLocation { location in
@@ -1123,6 +1141,26 @@ struct LocationSimulationView: View {
                 applySimulatorScenarioIfNeeded()
 #endif
             }
+            .onChange(of: isCellularBlockingSimulation) { _, blocked in
+                guard showCellularGuide, cellularGuidePhase == .waitingForOffline, !blocked else { return }
+                scheduleCellularAutoResume(delayNanoseconds: 250_000_000)
+            }
+            .onChange(of: isLikelyAirplaneMode) { _, offline in
+                if !offline, simSession.hasActiveSimulation {
+                    // 蜂窝/Wi-Fi 刚恢复瞬间补发一次热通道坐标，防止 locationd 回弹到基站位置
+                    simSession.reinforceCurrentPointSimulation(delay: 0.35)
+                }
+                guard showCellularGuide, cellularGuidePhase == .waitingForRestore, !offline else { return }
+                dismissCellularGuide()
+            }
+            .onOpenURL { url in
+                guard url.scheme?.lowercased() == "stikdebug" else { return }
+                awaitingShortcutReturn = false
+                if showCellularGuide {
+                    hasInstalledCellularShortcut = true
+                }
+                handleReturnFromCellularShortcut()
+            }
             .onChange(of: searchRequested) { _, requested in
                 if requested {
                     searchFieldFocused = true
@@ -1134,6 +1172,17 @@ struct LocationSimulationView: View {
                     // The resend timer is suspended in background; rebuild it on return.
                     restoreActiveSimulationState()
                     refreshReadinessStatus()
+                    if awaitingShortcutReturn {
+                        // 若点「一键切网」后未通过 stikdebug://return 回来（如快捷指令已被删除），自动恢复显示「导入指令」
+                        Task { @MainActor in
+                            try? await Task.sleep(nanoseconds: 600_000_000)
+                            guard awaitingShortcutReturn else { return }
+                            awaitingShortcutReturn = false
+                            if showCellularGuide && cellularGuidePhase == .waitingForOffline && isCellularBlockingSimulation {
+                                hasInstalledCellularShortcut = false
+                            }
+                        }
+                    }
                 }
             }
             .onDisappear {
@@ -1183,11 +1232,12 @@ struct LocationSimulationView: View {
                             return
                         }
                         lastRealLocation = newSnapshot.coordinate
-                        // 刚停止模拟:GPS 重新定位到的新真实位置到达后,自动补正地图并居中蓝点
+                        // 刚停止模拟:真实定位到达后立即升回高精度，交由 MapKit 原生动画跟随蓝点并自然收缩系统精度圈
                         if isPendingRealLocationRecenter {
                             isPendingRealLocationRecenter = false
                             clearedSimulatedCoordinateForFilter = nil
-                            recenterToBlueDot(at: gcjLocation, duration: 0.45)
+                            headingProvider.restoreBestAccuracy()
+                            followUserLocationNatively()
                         }
                     }
                 }
@@ -1261,7 +1311,50 @@ struct LocationSimulationView: View {
                 .zIndex(20)
                 .transition(.opacity.combined(with: .move(edge: .top)))
             }
+
+            // 居中悬浮液态玻璃蜂窝引导卡（无黑底遮罩感，与主界面卡片同源）
+            if showCellularGuide {
+                ZStack {
+                    Color.black.opacity(0.08)
+                        .ignoresSafeArea()
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            if cellularGuidePhase != .applying {
+                                dismissCellularGuide()
+                            }
+                        }
+
+                    CellularSimulationGuideCard(
+                        phase: cellularGuidePhase,
+                        isVPNReady: builtInVPN.isServiceConnected,
+                        isVPNConnecting: builtInVPN.isStartingConnection || builtInVPN.status == .connecting || builtInVPN.status == .reasserting,
+                        hasInstalledShortcut: hasInstalledCellularShortcut,
+                        onInstallShortcut: {
+                            playButtonHaptic()
+                            hasInstalledCellularShortcut = true
+                            if let url = PendingCellularSimulationCoordinator.shortcutInstallURL {
+                                UIApplication.shared.open(url)
+                            }
+                        },
+                        onRunShortcut: {
+                            playButtonHaptic()
+                            awaitingShortcutReturn = true
+                            if let url = PendingCellularSimulationCoordinator.runShortcutURL {
+                                UIApplication.shared.open(url)
+                            }
+                        },
+                        onDismiss: {
+                            playButtonHaptic()
+                            dismissCellularGuide()
+                        }
+                    )
+                    .padding(.horizontal, 24)
+                }
+                .zIndex(30)
+                .transition(.opacity.combined(with: .scale(scale: 0.94)))
+            }
         }
+        .animation(.spring(response: 0.30, dampingFraction: 0.86), value: showCellularGuide)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { notification in
             if let frame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
                abs(mapKeyboardHeight - frame.height) > 1 {
@@ -1465,11 +1558,43 @@ struct LocationSimulationView: View {
                 }
             },
             onImportPairing: {
-                NotificationCenter.default.post(name: NSNotification.Name("ShowPairingFilePicker"), object: nil)
+                presentSettings(for: .importPairingFile, delayForSheetDismissal: true)
             }
         )
         .presentationDetents([.height(readinessSheetHeight)])
         .presentationDragIndicator(.visible)
+    }
+
+    private var settingsSheet: some View {
+        SettingsView(pendingAction: $settingsPendingAction)
+            .presentationDetents([.height(settingsSheetHeight)])
+            .presentationDragIndicator(.visible)
+    }
+
+    private var settingsSheetHeight: CGFloat {
+        // 单一固定液态玻璃高度（不放 .large），紧凑贴合卡片内容并保持半透明玻璃不转实心背景
+        min(554, availableScreenHeight() * 0.72)
+    }
+
+    private func presentSettings(
+        for action: SettingsPendingAction,
+        delayForSheetDismissal: Bool = false
+    ) {
+        let hadOtherSheet = showBookmarks || showRouteSearch || showReadinessSheet
+        if showBookmarks { showBookmarks = false }
+        if showRouteSearch { showRouteSearch = false }
+        if showReadinessSheet { showReadinessSheet = false }
+
+        settingsPendingAction = action
+        guard !showSettings else { return }
+
+        if hadOtherSheet || delayForSheetDismissal {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                showSettings = true
+            }
+        } else {
+            showSettings = true
+        }
     }
 
     private var readinessSheetHeight: CGFloat {
@@ -1657,19 +1782,14 @@ struct LocationSimulationView: View {
         return distance < 30
     }
 
-    private func recenterToBlueDot(at gcjCoordinate: CLLocationCoordinate2D?, duration: TimeInterval) {
-        if let gcjCoordinate {
-            centerMap(on: gcjCoordinate, duration: duration)
+    /// 交由 MapKit 原生动画切换到系统蓝点跟随（带原生飞越动画与 MKUserLocationView 系统精度圈收缩）
+    private func followUserLocationNatively() {
+        guard simulatedCoordinate == nil, coordinate == nil, !hasRouteContext else { return }
+        withAnimation {
+            position = .userLocation(fallback: .automatic)
         }
-        let followDelay = gcjCoordinate == nil ? 0.05 : max(duration, 0.35)
-        DispatchQueue.main.asyncAfter(deadline: .now() + followDelay) {
-            guard self.simulatedCoordinate == nil, self.coordinate == nil, !self.hasRouteContext else { return }
-            withAnimation(.easeInOut(duration: 0.35)) {
-                self.position = .userLocation(fallback: .automatic)
-            }
-            SystemCompassView.applyUserTrackingMode(.follow)
-            self.recenterState = .centered
-        }
+        SystemCompassView.applyUserTrackingMode(.follow, animated: true)
+        recenterState = .centered
     }
 
     private func reloadMapForActualLocation(clearedSimulated: CLLocationCoordinate2D? = nil) {
@@ -1688,28 +1808,23 @@ struct LocationSimulationView: View {
         routePlaybackSamples = []
         clearedSimulatedCoordinateForFilter = clearedSimulated
 
-        // 等待真实定位到达后自动补正(模拟期间移动过的情况)
+        // 等待真实定位到达后再交由 MapKit 原生动画平滑飞越回蓝点
         isPendingRealLocationRecenter = true
 
-        if let real = lastRealLocation {
-            // 有缓存:立即动画跳到缓存的真实位置，并随后切换为系统蓝点居中跟随
-            recenterToBlueDot(at: ChinaCoordinateConverter.wgs84ToGCJ02(real), duration: 0.35)
-        } else {
-            // 无缓存:先强制触发一次区域微调再切蓝点跟随，避免 position 相同被 SwiftUI 忽略
-            recenterToBlueDot(at: nil, duration: 0.35)
-        }
-
-        // 主动发送一次性定位请求(requestLocation),强制 GPS 尽快出真实位置;
-        // 结果到达后自动补正地图到蓝点所在位置(过滤旧模拟坐标残留并自动重试)
+        // 两段式极速踢醒：先百米级重启定位迫使 iOS 快速吐出真实位置与原生精度圈，再自动升回最高精度自然收拢
+        headingProvider.kickstartFastRealLocationWakeup()
         requestRealLocationWithRetry()
     }
 
     private func requestRealLocationWithRetry(attempt: Int = 0) {
-        currentLocationProvider.requestCurrentLocation { location in
+        let accuracy: CLLocationAccuracy = attempt < 2
+            ? kCLLocationAccuracyHundredMeters
+            : kCLLocationAccuracyBest
+
+        currentLocationProvider.requestCurrentLocation(desiredAccuracy: accuracy) { location in
             guard let location else {
-                // GPS 尚未就绪,稍后重试
-                if attempt < 3 {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                if attempt < 5 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
                         self.requestRealLocationWithRetry(attempt: attempt + 1)
                     }
                 }
@@ -1717,11 +1832,11 @@ struct LocationSimulationView: View {
             }
 
             let gcjCoord = ChinaCoordinateConverter.wgs84ToGCJ02(location.coordinate)
-            // 如果刚停止模拟且系统仍吐出旧的模拟坐标缓存，延后重试等待真实 GPS 刷新
+            // 如果刚停止模拟且系统仍吐出旧的模拟坐标缓存，延后重试等待真实定位刷新
             if self.isPendingRealLocationRecenter,
                self.isStaleClearedSimulationLocation(gcjCoord),
-               attempt < 3 {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+               attempt < 5 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
                     self.requestRealLocationWithRetry(attempt: attempt + 1)
                 }
                 return
@@ -1731,7 +1846,8 @@ struct LocationSimulationView: View {
             guard isPendingRealLocationRecenter else { return }
             isPendingRealLocationRecenter = false
             clearedSimulatedCoordinateForFilter = nil
-            recenterToBlueDot(at: gcjCoord, duration: 0.45)
+            headingProvider.restoreBestAccuracy()
+            followUserLocationNatively()
         }
     }
 
@@ -1925,7 +2041,6 @@ struct LocationSimulationView: View {
 
     private func simulate() {
         guard pairingExists, let coord = coordinate, !isBusy else { return }
-        guard canStartSimulationOnCurrentNetwork() else { return }
 
         // 注入模拟位置前,快照当前真实定位(供停止模拟后快速回位)
         if simulatedCoordinate == nil {
@@ -1935,17 +2050,48 @@ struct LocationSimulationView: View {
         let placeTitle = effectiveSelectedPlaceTitle
         let placeSubtitle = selectedPlaceSubtitle
 
+        let performPointSimulation: @MainActor () async -> Bool = {
+            guard await ensureLocationServiceConnected() else { return false }
+            let code = await executeLocationCommand(
+                operation: { locationUpdateCode(for: coord) },
+                showErrorAlertOnFailure: true
+            )
+            guard code == 0 else { return false }
+            simSession.startPointSimulation(
+                at: coord,
+                title: placeTitle,
+                subtitle: placeSubtitle
+            )
+            return true
+        }
+
+        if isCellularBlockingSimulation {
+            if hasActiveSimulation {
+                // 已在模拟中且处于纯蜂窝：优先复用现有活跃隧道直接更新，仅失败时回退至蜂窝引导
+                Task { @MainActor in
+                    let code = await executeLocationCommand(
+                        operation: { locationUpdateCode(for: coord) },
+                        showErrorAlertOnFailure: false
+                    )
+                    if code == 0 {
+                        simSession.startPointSimulation(
+                            at: coord,
+                            title: placeTitle,
+                            subtitle: placeSubtitle
+                        )
+                    } else {
+                        beginCellularGuide(executor: performPointSimulation)
+                    }
+                }
+            } else {
+                beginCellularGuide(executor: performPointSimulation)
+            }
+            return
+        }
+
         Task { @MainActor in
-            guard await ensureLocationServiceConnected() else { return }
-            runLocationCommand(
-                operation: { locationUpdateCode(for: coord) }
-            ) {
-                simSession.startPointSimulation(
-                    at: coord,
-                    title: placeTitle,
-                    subtitle: placeSubtitle
-                )
-                showAirplaneModeSuccessIfNeeded()
+            if await performPointSimulation() {
+                presentRestoreGuideIfOffline()
             }
         }
     }
@@ -1958,7 +2104,6 @@ struct LocationSimulationView: View {
               !isRouteRunning else {
             return
         }
-        guard canStartSimulationOnCurrentNetwork() else { return }
 
         // 注入导航模拟前,快照当前真实定位(供停止模拟后快速回位)
         if simulatedCoordinate == nil {
@@ -1968,69 +2113,173 @@ struct LocationSimulationView: View {
         let samples = routePlaybackSamples
         let destinationTitle = routeEndSelection?.title ?? effectiveSelectedPlaceTitle
 
-        Task { @MainActor in
-            guard await ensureLocationServiceConnected() else { return }
+        let performRouteSimulation: @MainActor () async -> Bool = {
+            guard await ensureLocationServiceConnected() else { return false }
             navigationSearchPin = nil
-            runLocationCommand(
-                operation: { locationUpdateCode(for: firstCoordinate) }
-            ) {
-                simSession.startRouteSimulation(
-                    samples: samples,
-                    distance: plan.distance,
-                    duration: plan.expectedTravelTime,
-                    destinationTitle: destinationTitle
-                )
-                showAirplaneModeSuccessIfNeeded()
-            }
+            let code = await executeLocationCommand(
+                operation: { locationUpdateCode(for: firstCoordinate) },
+                showErrorAlertOnFailure: true
+            )
+            guard code == 0 else { return false }
+            simSession.startRouteSimulation(
+                samples: samples,
+                distance: plan.distance,
+                duration: plan.expectedTravelTime,
+                destinationTitle: destinationTitle
+            )
+            return true
         }
-    }
 
-    private func showAirplaneModeSuccessIfNeeded() {
-        guard isLikelyAirplaneMode else { return }
-        alertSuggestsRepairing = false
-        alertTitle = "定位修改成功"
-        alertMessage = "已成功修改定位，请关闭飞行模式。"
-        showAlert = true
-    }
-
-    private func canStartSimulationOnCurrentNetwork() -> Bool {
-        guard !isCellularBlockingSimulation else {
-            showCellularNetworkWarning = true
-            return false
-        }
-        return true
-    }
-
-    private func runLocationCommand(
-        operation: @escaping () -> Int32,
-        onSuccess: @escaping () -> Void
-    ) {
-        isBusy = true
-        LocationSimulationCommandQueue.shared.async {
-            let code = operation()
-            let lastError = LocationSimulationDiagnosticsStore.lastError
-            DispatchQueue.main.async {
-                isBusy = false
-                if code == 0 {
-                    onSuccess()
-                } else {
-                    let diagnosis = ConnectionDiagnostics.diagnoseLocationError(
-                        code: code,
-                        lastError: lastError
+        if isCellularBlockingSimulation {
+            if hasActiveSimulation {
+                Task { @MainActor in
+                    let code = await executeLocationCommand(
+                        operation: { locationUpdateCode(for: firstCoordinate) },
+                        showErrorAlertOnFailure: false
                     )
-                    if diagnosis.suggestsMountDDI {
-                        MountingProgress.shared.mountIfNeeded(silentOnError: true)
+                    if code == 0 {
+                        navigationSearchPin = nil
+                        simSession.startRouteSimulation(
+                            samples: samples,
+                            distance: plan.distance,
+                            duration: plan.expectedTravelTime,
+                            destinationTitle: destinationTitle
+                        )
+                    } else {
+                        beginCellularGuide(executor: performRouteSimulation)
                     }
-                    alertSuggestsRepairing = diagnosis.suggestsRepairing
-                    alertTitle = diagnosis.title
-                    alertMessage = "\(diagnosis.message)\n（错误码：\(code)）"
-                    showAlert = true
                 }
+            } else {
+                beginCellularGuide(executor: performRouteSimulation)
+            }
+            return
+        }
+
+        Task { @MainActor in
+            if await performRouteSimulation() {
+                presentRestoreGuideIfOffline()
             }
         }
+    }
+
+    private func beginCellularGuide(executor: @escaping @MainActor () async -> Bool) {
+        cellularAutoResumeTask?.cancel()
+        cellularAutoResumeTask = nil
+        PendingCellularSimulationCoordinator.shared.registerPending(executor: executor)
+        cellularGuidePhase = .waitingForOffline
+        withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+            showCellularGuide = true
+        }
+        // 趁蜂窝仍在连接时先预热回环 VPN，避免离线后无法启动隧道
+        Task { @MainActor in
+            _ = await builtInVPN.ensureConnected()
+        }
+    }
+
+    private func scheduleCellularAutoResume(delayNanoseconds: UInt64 = 250_000_000) {
+        cellularAutoResumeTask?.cancel()
+        cellularAutoResumeTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: delayNanoseconds)
+            guard !Task.isCancelled,
+                  showCellularGuide,
+                  cellularGuidePhase == .waitingForOffline,
+                  !isCellularBlockingSimulation else {
+                return
+            }
+            _ = await PendingCellularSimulationCoordinator.shared.executePendingIfNeeded()
+        }
+    }
+
+    private func handleReturnFromCellularShortcut() {
+        guard showCellularGuide, cellularGuidePhase == .waitingForOffline else { return }
+        cellularAutoResumeTask?.cancel()
+        cellularAutoResumeTask = Task { @MainActor in
+            // 快捷指令已先关闭蜂窝并切回本 App，极速等待网络状态同步后立即写入（抢在 2 秒恢复前完成）
+            for _ in 0..<16 where isCellularBlockingSimulation {
+                if Task.isCancelled { return }
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+            guard !Task.isCancelled,
+                  showCellularGuide,
+                  cellularGuidePhase == .waitingForOffline,
+                  !isCellularBlockingSimulation else {
+                return
+            }
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            guard !Task.isCancelled else { return }
+            _ = await PendingCellularSimulationCoordinator.shared.executePendingIfNeeded()
+        }
+    }
+
+    private func handleCellularExecutionFinished(success: Bool) {
+        if success {
+            if isLikelyAirplaneMode {
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                    cellularGuidePhase = .waitingForRestore
+                    showCellularGuide = true
+                }
+            } else {
+                simSession.reinforceCurrentPointSimulation(delay: 0.35)
+                dismissCellularGuide()
+            }
+        } else {
+            dismissCellularGuide()
+        }
+    }
+
+    private func presentRestoreGuideIfOffline() {
+        guard isLikelyAirplaneMode else { return }
+        withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+            cellularGuidePhase = .waitingForRestore
+            showCellularGuide = true
+        }
+    }
+
+    private func dismissCellularGuide() {
+        cellularAutoResumeTask?.cancel()
+        cellularAutoResumeTask = nil
+        awaitingShortcutReturn = false
+        PendingCellularSimulationCoordinator.shared.clearPending()
+        withAnimation(.spring(response: 0.26, dampingFraction: 0.88)) {
+            showCellularGuide = false
+        }
+    }
+
+    private func executeLocationCommand(
+        operation: @escaping () -> Int32,
+        showErrorAlertOnFailure: Bool
+    ) async -> Int32 {
+        isBusy = true
+        let result: (code: Int32, lastError: NSError?) = await withCheckedContinuation { continuation in
+            LocationSimulationCommandQueue.shared.async {
+                let code = operation()
+                let lastError = LocationSimulationDiagnosticsStore.lastError
+                continuation.resume(returning: (code, lastError))
+            }
+        }
+        isBusy = false
+
+        if result.code != 0 && showErrorAlertOnFailure {
+            let diagnosis = ConnectionDiagnostics.diagnoseLocationError(
+                code: result.code,
+                lastError: result.lastError
+            )
+            if diagnosis.suggestsMountDDI {
+                MountingProgress.shared.mountIfNeeded(silentOnError: true)
+            }
+            alertSuggestsRepairing = diagnosis.suggestsRepairing
+            alertTitle = diagnosis.title
+            alertMessage = "\(diagnosis.message)\n（错误码：\(result.code)）"
+            showAlert = true
+        }
+        return result.code
     }
 
     private func ensureLocationServiceConnected() async -> Bool {
+        if BuiltInVPNManager.shared.isConnected {
+            return true
+        }
+
         if await BuiltInVPNManager.shared.checkLoopbackReachable() {
             return true
         }

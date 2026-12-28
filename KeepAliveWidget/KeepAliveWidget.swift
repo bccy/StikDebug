@@ -13,16 +13,24 @@ struct KeepAliveWidget: Widget {
 
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: KeepAliveActivityAttributes.self) { context in
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .center, spacing: 10) {
                     workIcon(context)
                         .font(.system(size: 18, weight: .semibold))
-                        .frame(width: 40, height: 40)
-                        .background(accentBlue.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
+                        .frame(width: 38, height: 38)
+                        .background(accentBlue.opacity(0.14), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                         .accessibilityHidden(true)
-                    activitySummary(context, titleFont: .title3)
+
+                    activityHeader(context, titleFont: .headline, inlineIcon: false)
+
+                    Spacer(minLength: 6)
+
+                    activityControls(context)
                 }
-                activityControls(context)
+
+                if let progress = visibleRouteProgress(context) {
+                    routeFooter(context, progress: progress)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 16)
@@ -30,9 +38,18 @@ struct KeepAliveWidget: Widget {
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.bottom) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        activitySummary(context, titleFont: .headline, inlineIcon: true)
-                        activityControls(context)
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(alignment: .center, spacing: 8) {
+                            activityHeader(context, titleFont: .headline, inlineIcon: true)
+
+                            Spacer(minLength: 6)
+
+                            activityControls(context)
+                        }
+
+                        if let progress = visibleRouteProgress(context) {
+                            routeFooter(context, progress: progress)
+                        }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 8)
@@ -81,23 +98,23 @@ struct KeepAliveWidget: Widget {
             .accessibilityLabel(context.state.work.title)
     }
 
-    private func activitySummary(
+    private func activityHeader(
         _ context: ActivityViewContext<KeepAliveActivityAttributes>,
         titleFont: Font,
-        inlineIcon: Bool = false
+        inlineIcon: Bool
     ) -> some View {
         let isPausedRoute = !context.isStale && context.state.work == .route && context.state.isPaused == true
         let titleText: String
         if !context.isStale, context.state.routeProgress == 1 {
             titleText = "已到达终点"
         } else if isPausedRoute {
-            titleText = "路线模拟（已暂停）"
+            titleText = "路线已暂停"
         } else {
             titleText = context.state.work.title
         }
 
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
                 if inlineIcon {
                     workIcon(context)
                         .font(.callout.weight(.semibold))
@@ -105,44 +122,48 @@ struct KeepAliveWidget: Widget {
                 }
                 Text(titleText)
                     .font(titleFont.weight(.semibold))
-                    .lineLimit(isPausedRoute ? 1 : 2)
-                    .minimumScaleFactor(0.85)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.82)
             }
-            activityDetail(context)
+
+            headerSubtitle(context)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder
-    private func activityDetail(_ context: ActivityViewContext<KeepAliveActivityAttributes>) -> some View {
+    private func headerSubtitle(_ context: ActivityViewContext<KeepAliveActivityAttributes>) -> some View {
         if context.isStale {
             Text("请返回 StikDebug")
-                .font(.subheadline)
+                .font(.caption)
                 .foregroundStyle(.secondary)
-        } else if let progress = visibleRouteProgress(context) {
-            VStack(alignment: .leading, spacing: 4) {
-                if let detail = context.state.detail, !detail.isEmpty {
-                    Text(detail)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                if let metrics = context.state.routeMetrics {
-                    routeMetricsLabel(metrics, progress: progress)
-                }
-                routeProgressLine(progress)
-            }
+                .lineLimit(1)
         } else if let detail = context.state.detail, !detail.isEmpty {
+            let isPairing = context.state.work == .pairingSetup || context.state.work == .pairingConfirmation
             Text(detail)
-                .font(.subheadline)
+                .font(.caption)
                 .foregroundStyle(.secondary)
-                .lineLimit(context.state.work == .pairingSetup || context.state.work == .pairingConfirmation ? 3 : 1)
-        } else if let detail = context.state.work.detail {
-            Text(detail)
-                .font(.subheadline)
+                .lineLimit(isPairing ? 3 : 1)
+                .minimumScaleFactor(0.85)
+        } else if let fallback = context.state.work.detail {
+            Text(fallback)
+                .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(3)
         }
+    }
+
+    private func routeFooter(
+        _ context: ActivityViewContext<KeepAliveActivityAttributes>,
+        progress: Double
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let metrics = context.state.routeMetrics {
+                routeMetricsLabel(metrics, progress: progress)
+            }
+            routeProgressLine(progress)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func routeMetricsLabel(_ metrics: KeepAliveActivityAttributes.RouteMetrics, progress: Double) -> some View {
@@ -220,43 +241,39 @@ struct KeepAliveWidget: Widget {
     @ViewBuilder
     private func activityControls(_ context: ActivityViewContext<KeepAliveActivityAttributes>) -> some View {
         if !context.isStale && (context.state.work == .location || context.state.work == .route) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) {
-                    activityActions(context)
+            HStack(spacing: 6) {
+                let showPauseButton = context.state.work == .route && context.state.routeProgress != 1
+                if showPauseButton {
+                    let paused = context.state.isPaused == true
+                    Button(intent: KeepAliveControlIntent(paused ? .resume : .pause, activityID: context.activityID)) {
+                        Label(paused ? "继续" : "暂停", systemImage: paused ? "play.fill" : "pause.fill")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(accentBlue)
                 }
-                .fixedSize(horizontal: true, vertical: false)
-                VStack(alignment: .leading, spacing: 6) {
-                    activityActions(context)
+
+                Button(intent: KeepAliveControlIntent(.clear, activityID: context.activityID)) {
+                    Label(showPauseButton ? "停止" : "停止模拟", systemImage: "stop.fill")
+                        .font(.caption.weight(.semibold))
                 }
+                .buttonStyle(.bordered)
+                .tint(.secondary)
             }
+            .fixedSize(horizontal: true, vertical: false)
             .buttonBorderShape(.capsule)
             .controlSize(.small)
         } else if context.state.work == .paired, let url = URL(string: "stikdebug://return") {
             Link(destination: url) {
-                Label("返回 StikDebug", systemImage: "arrow.up.forward.app")
+                Label("返回", systemImage: "arrow.up.forward.app")
+                    .font(.caption.weight(.semibold))
             }
+            .fixedSize(horizontal: true, vertical: false)
             .buttonStyle(.borderedProminent)
             .buttonBorderShape(.capsule)
             .controlSize(.small)
             .tint(accentBlue)
         }
-    }
-
-    @ViewBuilder
-    private func activityActions(_ context: ActivityViewContext<KeepAliveActivityAttributes>) -> some View {
-        if context.state.work == .route, context.state.routeProgress != 1 {
-            let paused = context.state.isPaused == true
-            Button(intent: KeepAliveControlIntent(paused ? .resume : .pause, activityID: context.activityID)) {
-                Label(paused ? "继续" : "暂停", systemImage: paused ? "play.fill" : "pause.fill")
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(accentBlue)
-        }
-        Button(intent: KeepAliveControlIntent(.clear, activityID: context.activityID)) {
-            Label("停止模拟", systemImage: "stop.fill")
-        }
-        .buttonStyle(.bordered)
-        .tint(.secondary)
     }
 
     private func visibleRouteProgress(_ context: ActivityViewContext<KeepAliveActivityAttributes>) -> Double? {
