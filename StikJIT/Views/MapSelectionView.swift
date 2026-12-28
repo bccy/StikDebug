@@ -2804,8 +2804,26 @@ private struct RouteSearchSheet: View {
 
     private var expandedResultsDetent: PresentationDetent {
         let screenHeight = availableScreenHeight()
-        // 有结果收起键盘时与键盘态顶边齐平（最高 68% 屏高 / 620pt），不拉低且仍保持液态玻璃不转实心
-        return .height(min(screenHeight * 0.68, 620))
+        // 有结果收起键盘时与键盘态顶边基本齐平（最高 66% 屏高 / 600pt），不拉低且稳稳保持液态玻璃
+        return .height(min(screenHeight * 0.66, 600))
+    }
+
+    private var needsPreFocusShrink: Bool {
+        focusedField == nil && selectedDetent == expandedResultsDetent
+    }
+
+    private func focusFieldSafely(_ field: RouteSearchField) {
+        lastFocusedField = field
+        if needsPreFocusShrink {
+            // 先把高档位弹窗缩回键盘安全高度，待落位后再让输入框获焦弹键盘，彻底杜绝起点/终点撞顶转实心
+            selectedDetent = keyboardDetent
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                focusedField = field
+            }
+        } else {
+            selectedDetent = keyboardDetent
+            focusedField = field
+        }
     }
 
     private var availableDetents: Set<PresentationDetent> {
@@ -2839,11 +2857,16 @@ private struct RouteSearchSheet: View {
                     .autocorrectionDisabled()
                     .focused($focusedField, equals: field)
                     .submitLabel(field == .start ? .next : .done)
-                    .simultaneousGesture(
-                        TapGesture().onEnded {
-                            selectedDetent = keyboardDetent
+                    .overlay {
+                        // 仅在“收起键盘且弹窗停在高档位”时拦截二次点击：先缩高度再弹键盘，避免撞顶变实心底
+                        if needsPreFocusShrink {
+                            Color.clear
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    focusFieldSafely(field)
+                                }
                         }
-                    )
+                    }
                     .onChange(of: text.wrappedValue) { _, newValue in
                         errorMessage = nil
                         update(query: newValue, for: field)
@@ -2917,8 +2940,8 @@ private struct RouteSearchSheet: View {
         startSelection = RouteSearchSelection(title: "当前位置", coordinate: location, address: nil)
         startCompleter.results = []
         errorMessage = nil
-        focusedField = .end
         resolveAddress(for: location, field: .start)
+        focusFieldSafely(.end)
     }
 
     private func applyBookmarkAsEnd(_ bookmark: LocationBookmark) {
