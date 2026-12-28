@@ -58,8 +58,7 @@ final class BackgroundAudioManager {
     }
 
     private func refreshRunningState() {
-        let method = KeepAliveMethod.current
-        let shouldRun = isInBackground && activityCount > 0 && (method == .silentAudio || method == .liveActivities)
+        let shouldRun = isInBackground && activityCount > 0 && KeepAliveMethod.current == .silentAudio
         guard shouldRun != isRunning else {
             if shouldRun {
                 recoverIfNeeded()

@@ -50,6 +50,10 @@ enum KeepAliveLiveActivity {
         }
 
         @objc private func present(_ notification: Notification) {
+            presentImmediately()
+        }
+
+        func presentImmediately() {
             guard activity == nil, KeepAliveLiveActivity.isEnabled else { return }
             do {
                 activity = try Activity.request(
@@ -112,8 +116,24 @@ enum KeepAliveLiveActivity {
         return FileManager.default.fileExists(atPath: extensionURL.path)
     }
 
+    static let enabledStorageKey = "keepAliveLiveActivitiesEnabled"
+
+    static var isUserEnabled: Bool {
+        if UserDefaults.standard.object(forKey: enabledStorageKey) == nil {
+            return true
+        }
+        return UserDefaults.standard.bool(forKey: enabledStorageKey)
+    }
+
+    static func setUserEnabled(_ enabled: Bool) {
+        UserDefaults.standard.set(enabled, forKey: enabledStorageKey)
+        if !enabled {
+            endActiveSessions()
+        }
+    }
+
     static var isEnabled: Bool {
-        KeepAliveMethod.current == .liveActivities && isAvailable
+        isUserEnabled && isAvailable
     }
 
     static func requestHandoffAlert(_ session: Session?) {

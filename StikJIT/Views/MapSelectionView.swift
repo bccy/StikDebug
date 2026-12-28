@@ -710,7 +710,10 @@ struct LocationSimulationView: View {
     }
 
     private var effectiveSelectedPlaceTitle: String {
-        selectedPlaceTitle.isEmpty ? selectedCoordinateText : selectedPlaceTitle
+        if !selectedPlaceTitle.isEmpty {
+            return selectedPlaceTitle
+        }
+        return isResolvingPlaceName ? "正在获取位置…" : "已选位置"
     }
 
     private var mapStyle: MapStyle {
@@ -1383,9 +1386,12 @@ struct LocationSimulationView: View {
             applySelection(
                 bookmark.coordinate,
                 title: bookmark.name,
-                subtitle: String(format: "%.6f, %.6f", bookmark.latitude, bookmark.longitude),
+                subtitle: nil,
                 jumpCameraWhileNavigating: true
             )
+            if !isRouteRunning {
+                resolvePlaceName(for: bookmark.coordinate, preserveTitle: true)
+            }
             showBookmarks = false
         } onDelete: { offsets in
             bookmarks.remove(atOffsets: offsets)
@@ -1435,7 +1441,7 @@ struct LocationSimulationView: View {
 
     private var bookmarksSheetHeight: CGFloat {
         let rowHeight: CGFloat = 60
-        let headerHeight: CGFloat = 120
+        let headerHeight: CGFloat = 84
         let maxHeight = availableScreenHeight() * 0.92
         let contentHeight = bookmarks.isEmpty
             ? 220
@@ -1685,7 +1691,7 @@ struct LocationSimulationView: View {
             .padding(.vertical, 10)
             .modifier(GlassCardModifier(cornerRadius: 22))
         } else {
-            Text("点击地图选择位置或开启路线规划")
+            Text("点击地图选择位置或开启模拟导航")
                 .font(.caption.weight(.medium))
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 14)
@@ -1714,9 +1720,11 @@ struct LocationSimulationView: View {
                     playButtonHaptic()
                     let copyText: String
                     if !selectedPlaceTitle.isEmpty && !selectedPlaceSubtitle.isEmpty {
-                        copyText = "\(selectedPlaceTitle)（\(selectedPlaceSubtitle)） \(selectedCoordinateText)"
+                        copyText = "\(selectedPlaceTitle)（\(selectedPlaceSubtitle)）"
                     } else if !selectedPlaceTitle.isEmpty {
-                        copyText = "\(selectedPlaceTitle) \(selectedCoordinateText)"
+                        copyText = selectedPlaceTitle
+                    } else if !selectedPlaceSubtitle.isEmpty {
+                        copyText = selectedPlaceSubtitle
                     } else {
                         copyText = selectedCoordinateText
                     }
@@ -2040,7 +2048,7 @@ struct LocationSimulationView: View {
         }
     }
 
-    private func resolvePlaceName(for mapCoordinate: CLLocationCoordinate2D) {
+    private func resolvePlaceName(for mapCoordinate: CLLocationCoordinate2D, preserveTitle: Bool = false) {
         let requestID = UUID()
         geocodeRequestID = requestID
         isResolvingPlaceName = true
@@ -2051,8 +2059,12 @@ struct LocationSimulationView: View {
                 await MainActor.run {
                     guard self.geocodeRequestID == requestID else { return }
                     self.isResolvingPlaceName = false
-                    self.selectedPlaceTitle = amapPlace.title
-                    self.selectedPlaceSubtitle = amapPlace.subtitle
+                    if !preserveTitle {
+                        self.selectedPlaceTitle = amapPlace.title
+                    }
+                    self.selectedPlaceSubtitle = amapPlace.subtitle.isEmpty && preserveTitle
+                        ? amapPlace.title
+                        : amapPlace.subtitle
                     if self.isSelectedPointCurrentlySimulated {
                         self.simSession.updatePointTitle(self.selectedPlaceTitle, subtitle: self.selectedPlaceSubtitle)
                     }
@@ -2088,10 +2100,13 @@ struct LocationSimulationView: View {
                         subtitleParts.append(admin)
                     }
 
-                    if !primaryName.isEmpty {
+                    if !preserveTitle && !primaryName.isEmpty {
                         self.selectedPlaceTitle = primaryName
                     }
-                    self.selectedPlaceSubtitle = subtitleParts.joined(separator: " ")
+                    let joinedSubtitle = subtitleParts.joined(separator: " ")
+                    self.selectedPlaceSubtitle = joinedSubtitle.isEmpty && preserveTitle
+                        ? primaryName
+                        : joinedSubtitle
                     if self.isSelectedPointCurrentlySimulated {
                         self.simSession.updatePointTitle(self.selectedPlaceTitle, subtitle: self.selectedPlaceSubtitle)
                     }
@@ -2921,6 +2936,8 @@ struct BookmarksView: View {
                             }
                         }
                     }
+                    .listStyle(.plain)
+                    .contentMargins(.top, 0, for: .scrollContent)
                     .scrollContentBackground(.hidden)
                 }
             }

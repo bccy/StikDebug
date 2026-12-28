@@ -518,21 +518,13 @@ struct SelectedLocationCard: View {
                     .padding(.top, 2)
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(title)
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-
                     HStack(spacing: 6) {
-                        Text(subtitle.isEmpty ? coordinateText : subtitle)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
+                        Text(title)
+                            .font(.title3.weight(.semibold))
+                            .foregroundStyle(.primary)
                             .lineLimit(1)
 
-                        if isResolvingAddress {
-                            ProgressView()
-                                .controlSize(.mini)
-                        } else {
+                        if subtitle.isEmpty && !isResolvingAddress {
                             Button {
                                 onCopy()
                                 didCopyAddress = true
@@ -547,6 +539,42 @@ struct SelectedLocationCard: View {
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                        }
+                    }
+
+                    if !subtitle.isEmpty || isResolvingAddress {
+                        HStack(spacing: 6) {
+                            if !subtitle.isEmpty {
+                                Text(subtitle)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            } else {
+                                Text("正在获取地址…")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+
+                            if isResolvingAddress {
+                                ProgressView()
+                                    .controlSize(.mini)
+                            } else {
+                                Button {
+                                    onCopy()
+                                    didCopyAddress = true
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+                                        didCopyAddress = false
+                                    }
+                                } label: {
+                                    Image(systemName: didCopyAddress ? "checkmark" : "doc.on.doc")
+                                        .font(.system(size: 13, weight: .medium))
+                                        .foregroundStyle(didCopyAddress ? Color.green : Color.blue)
+                                        .frame(width: 26, height: 24)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                            }
                         }
                     }
                 }
@@ -570,7 +598,7 @@ struct SelectedLocationCard: View {
             // 原生 iOS 主操作按钮：启动模拟位置 / 更新位置 / 停止模拟
             primaryActionArea
 
-            // 路线规划区（默认折叠）
+            // 模拟导航区（默认折叠）
             VStack(alignment: .leading, spacing: 12) {
                 Button {
                     withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
@@ -581,7 +609,7 @@ struct SelectedLocationCard: View {
                         Image(systemName: "point.topleft.down.curvedto.point.bottomright.up")
                             .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(.primary)
-                        Text("路线规划")
+                        Text("模拟导航")
                             .font(.headline.weight(.semibold))
                             .foregroundStyle(.primary)
                         Spacer()
@@ -614,18 +642,18 @@ struct SelectedLocationCard: View {
                             .foregroundStyle(.secondary)
                     }
 
-                    // 双原生胶囊操作按钮：预览路线 + 绘制路线
+                    // 双原生胶囊操作按钮：绘制路线 + 预览路线
                     HStack(spacing: 10) {
-                        Button(action: onPreviewRoute) {
-                            Label("预览路线", systemImage: travelMode.icon)
+                        Button(action: onDrawRoute) {
+                            Label("绘制路线", systemImage: "point.topleft.down.curvedto.point.bottomright.up")
                                 .font(.subheadline.weight(.semibold))
                                 .frame(maxWidth: .infinity)
                         }
                         .nativeSecondaryButton(tint: .blue, controlSize: .large)
                         .disabled(isBusy)
 
-                        Button(action: onDrawRoute) {
-                            Label("绘制路线", systemImage: "point.topleft.down.curvedto.point.bottomright.up")
+                        Button(action: onPreviewRoute) {
+                            Label("预览路线", systemImage: travelMode.icon)
                                 .font(.subheadline.weight(.semibold))
                                 .frame(maxWidth: .infinity)
                         }

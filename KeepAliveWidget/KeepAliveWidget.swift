@@ -63,6 +63,16 @@ struct KeepAliveWidget: Widget {
                     Image(systemName: "checkmark")
                         .font(.caption2.weight(.bold))
                         .foregroundStyle(.green)
+                } else if context.state.work == .pairingSetup || context.state.work == .pairingConfirmation {
+                    Text("配对中")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(accentBlue)
+                        .lineLimit(1)
+                } else if context.state.work == .location {
+                    Text("模拟中")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(accentBlue)
+                        .lineLimit(1)
                 }
             } minimal: {
                 workIcon(context)

@@ -93,6 +93,11 @@ final class OnDevicePairingService: ObservableObject {
         phase = .idle
     }
 
+    func prepareForOpeningSettings() {
+        pairingActivity?.presentImmediately()
+        KeepAliveLiveActivity.requestHandoffAlert(pairingActivity)
+    }
+
     func didOpenPairingSettings() {
         KeepAliveLiveActivity.requestHandoffAlert(pairingActivity)
     }
@@ -332,6 +337,7 @@ final class OnDevicePairingService: ObservableObject {
             .pairingSetup,
             detail: "前往「设置 → 隐私与安全性 → 开发者模式」，点「Pair with \(hostname)」。"
         )
+        KeepAliveLiveActivity.requestFirstBackgroundAlert(pairingActivity)
         backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "StikDebugOnDevicePairing") { [weak self] in
             self?.endBackgroundTask()
         }

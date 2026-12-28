@@ -59,7 +59,9 @@ struct OnDevicePairingView: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("正在等待本机连接…")
                             .font(.subheadline.weight(.medium))
-                        Text("切往系统设置时，灵动岛将同步显示步骤提示。")
+                        Text(KeepAliveLiveActivity.isEnabled
+                             ? "切往系统设置时，灵动岛将同步显示步骤提示。"
+                             : "请切换到系统设置完成确认，本应用将在后台保持等待。")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -156,6 +158,7 @@ struct OnDevicePairingView: View {
 
     private func openPairingSettings() {
         Task { @MainActor in
+            service.prepareForOpeningSettings()
             let destinations = [
                 "App-prefs:Privacy&path=DEVELOPER_MODE",
                 "App-prefs:",

@@ -13,6 +13,7 @@ struct SettingsView: View {
     @Environment(\.colorScheme) private var colorScheme
 
     @AppStorage(KeepAliveMethod.storageKey) private var keepAliveMethodRaw = KeepAliveMethod.defaultMethod.rawValue
+    @AppStorage(KeepAliveLiveActivity.enabledStorageKey) private var liveActivitiesEnabled = true
     @AppStorage(DeviceConnectionContext.remotePairingPortKey) private var remotePairingPort = ""
 
     @StateObject private var builtInVPN = BuiltInVPNManager.shared
@@ -532,35 +533,57 @@ struct SettingsView: View {
         .background(cardBackground)
     }
 
-    // MARK: - 后台保活卡（按需启停 + 灵动岛）
+    // MARK: - 后台保活卡（灵动岛独立开关 + 防杀通道二选一）
 
     private var backgroundKeepAliveCard: some View {
         VStack(alignment: .leading, spacing: 0) {
+            let liveActivityAvailable = KeepAliveLiveActivity.isAvailable
+            HStack(spacing: 12) {
+                iconBadge(systemName: "sparkles.rectangle.stack.fill", color: .blue)
+                Toggle(isOn: $liveActivitiesEnabled) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text("灵动岛实时活动")
+                                .font(.subheadline.weight(.medium))
+                            if !liveActivityAvailable {
+                                Text("需开启系统实时活动")
+                                    .font(.caption2)
+                                    .foregroundStyle(.orange)
+                            }
+                        }
+                        Text("切后台模拟定位、路线或配对时显示灵动岛进度与控制按钮，与下方保活方式独立。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .tint(.blue)
+                .disabled(!liveActivityAvailable)
+                .onChange(of: liveActivitiesEnabled) { _, enabled in
+                    KeepAliveLiveActivity.setUserEnabled(enabled)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 13)
+
+            Divider()
+                .padding(.leading, 62)
+
             ForEach(Array(KeepAliveMethod.allCases.enumerated()), id: \.element.id) { index, method in
-                let isAvailable = method != .liveActivities || KeepAliveLiveActivity.isAvailable
                 let isSelected = selectedKeepAliveMethod == method
 
                 Button {
-                    guard isAvailable else { return }
                     KeepAliveMethod.select(method)
                     keepAliveMethodRaw = KeepAliveMethod.current.rawValue
                 } label: {
                     HStack(spacing: 12) {
                         iconBadge(
                             systemName: method.systemImage,
-                            color: method == .liveActivities ? .blue : (method == .silentAudio ? .indigo : .teal)
+                            color: method == .backgroundLocation ? .teal : .indigo
                         )
                         VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 6) {
-                                Text(method.title)
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(isAvailable ? .primary : .secondary)
-                                if method == .liveActivities && !isAvailable {
-                                    Text("需在系统开启实时活动")
-                                        .font(.caption2)
-                                        .foregroundStyle(.orange)
-                                }
-                            }
+                            Text(method.title)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
                             Text(method.description)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
@@ -576,7 +599,6 @@ struct SettingsView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .disabled(!isAvailable)
 
                 if index < KeepAliveMethod.allCases.count - 1 {
                     Divider()
