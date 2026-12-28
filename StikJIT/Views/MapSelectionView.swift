@@ -1100,9 +1100,8 @@ struct LocationSimulationView: View {
             .onChange(of: bookmarks) { _, _ in
                 saveBookmarks()
             }
-            .fullScreenCover(isPresented: $showRouteSearch) {
+            .sheet(isPresented: $showRouteSearch) {
                 routeSearchSheet
-                    .presentationBackground(.clear)
             }
             .sheet(isPresented: $showReadinessSheet) {
                 readinessSheet
@@ -2593,10 +2592,7 @@ private struct RouteSearchSheet: View {
     @State private var errorMessage: String?
     @FocusState private var focusedField: RouteSearchField?
     @State private var lastFocusedField: RouteSearchField = .start
-    @State private var keyboardHeight: CGFloat = 0
     @State private var showBookmarkPicker = false
-    @State private var backdropVisible = false
-    @State private var dragOffset: CGFloat = 0
 
     init(
         initialStart: RouteSearchSelection?,
@@ -2632,146 +2628,45 @@ private struct RouteSearchSheet: View {
     }
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            Color.black.opacity(backdropVisible ? 0.18 : 0.001)
-                .ignoresSafeArea()
-                .onTapGesture {
-                    dismissSheet()
-                }
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 0) {
+                // 上方固定输入区：起点与终点始终固定，不随下方搜索结果一起滑动
+                VStack(alignment: .leading, spacing: 8) {
+                    routeField(
+                        title: "起点",
+                        icon: "circle.fill",
+                        tint: .green,
+                        text: $startQuery,
+                        selection: startSelection,
+                        field: .start,
+                        showsCurrentLocationButton: true
+                    )
 
-            sheetCard
-                .frame(maxWidth: .infinity)
-                .frame(height: fixedSheetHeight)
-                .clipShape(RoundedRectangle(cornerRadius: 38, style: .continuous))
-                .contentShape(RoundedRectangle(cornerRadius: 38, style: .continuous))
-                .modifier(GlassCardModifier(cornerRadius: 38))
-                .padding(.horizontal, 8)
-                .padding(.bottom, 8)
-                .offset(y: max(dragOffset, 0))
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-        .ignoresSafeArea(.container, edges: .bottom)
-        .ignoresSafeArea(.keyboard, edges: .bottom)
-        .sheet(isPresented: $showBookmarkPicker) {
-            bookmarkPickerSheet
-        }
-        .onChange(of: focusedField) { _, newValue in
-            if let newValue {
-                lastFocusedField = newValue
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { notification in
-            if let frame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect {
-                keyboardHeight = max(0, UIScreen.main.bounds.maxY - frame.minY)
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-            keyboardHeight = 0
-        }
-        .onAppear {
-            withAnimation(.easeOut(duration: 0.22)) {
-                backdropVisible = true
-            }
-            if let start = startSelection, (start.address?.isEmpty ?? true) {
-                resolveAddress(for: start.coordinate, field: .start)
-            }
-            if let end = endSelection, (end.address?.isEmpty ?? true) {
-                resolveAddress(for: end.coordinate, field: .end)
-            }
-            if startSelection == nil {
-                focusedField = .start
-            } else if endSelection == nil {
-                focusedField = .end
-            }
-        }
-    }
+                    routeField(
+                        title: "终点",
+                        icon: "flag.checkered.circle.fill",
+                        tint: .red,
+                        text: $endQuery,
+                        selection: endSelection,
+                        field: .end,
+                        showsBookmarkButton: true
+                    )
 
-    /// 固定液态玻璃弹窗高度：占屏幕约 70%（上限 670pt），顶部留出约 30% 地图与搜索/状态栏视野，无论弹/收键盘全程不跳动
-    private var fixedSheetHeight: CGFloat {
-        let screenHeight = UIScreen.main.bounds.height
-        return min(max(screenHeight * 0.70, 595), 670)
-    }
-
-    private var sheetCard: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            // 顶部把手与标题栏（支持下拉关闭）
-            VStack(spacing: 0) {
-                Capsule()
-                    .fill(Color.secondary.opacity(0.45))
-                    .frame(width: 36, height: 5)
-                    .padding(.top, 7)
-                    .padding(.bottom, 2)
-
-                ZStack {
-                    Text("模拟导航")
-                        .font(.headline)
-                        .foregroundStyle(.primary)
-
-                    HStack {
-                        Button("取消") {
-                            dismissSheet()
-                        }
-                        .font(.body)
-                        .foregroundStyle(.primary)
-
-                        Spacer()
-
-                        Button("使用路线") {
-                            guard let startSelection, let endSelection else { return }
-                            focusedField = nil
-                            backdropVisible = false
-                            onApply(startSelection, endSelection)
-                            dismiss()
-                        }
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(canApply ? Color.accentColor : Color.secondary.opacity(0.45))
-                        .disabled(!canApply)
+                    if let errorMessage {
+                        Text(errorMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
                     }
                 }
-                .padding(.horizontal, 18)
-                .frame(height: 40)
-            }
-            .contentShape(Rectangle())
-            .gesture(dismissDragGesture)
+                .padding(.horizontal, 16)
+                .padding(.top, 4)
+                .padding(.bottom, 8)
 
-            // 上方固定输入区：起点与终点始终固定，不随下方搜索结果一起滑动
-            VStack(alignment: .leading, spacing: 8) {
-                routeField(
-                    title: "起点",
-                    icon: "circle.fill",
-                    tint: .green,
-                    text: $startQuery,
-                    selection: startSelection,
-                    field: .start,
-                    showsCurrentLocationButton: true
-                )
+                Divider()
+                    .opacity(activeResults.isEmpty ? 0 : 0.45)
 
-                routeField(
-                    title: "终点",
-                    icon: "flag.checkered.circle.fill",
-                    tint: .red,
-                    text: $endQuery,
-                    selection: endSelection,
-                    field: .end,
-                    showsBookmarkButton: true
-                )
-
-                if let errorMessage {
-                    Text(errorMessage)
-                        .font(.footnote)
-                        .foregroundStyle(.red)
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 2)
-            .padding(.bottom, 6)
-
-            Divider()
-                .opacity(activeResults.isEmpty ? 0 : 0.45)
-
-            // 下方唯一滚动区：搜索结果独立上下滑动；底部内容留白随键盘高度自动适配，但弹窗外框绝不跳动
-            ScrollView {
-                Group {
+                // 下方唯一滚动区：搜索结果独立上下滑动，避免嵌套 ScrollView 抢手势
+                ScrollView {
                     if isResolvingSelection {
                         HStack {
                             ProgressView("正在解析位置…")
@@ -2811,7 +2706,7 @@ private struct RouteSearchSheet: View {
                                 }
                             }
                         }
-                        .padding(.top, 4)
+                        .padding(.vertical, 4)
                     } else {
                         Text("搜索起点和终点来生成路线。")
                             .font(.footnote)
@@ -2821,35 +2716,59 @@ private struct RouteSearchSheet: View {
                             .padding(.vertical, 10)
                     }
                 }
-                .padding(.bottom, max(keyboardHeight - 8, 16))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .scrollDismissesKeyboard(.interactively)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .scrollDismissesKeyboard(.interactively)
+            .navigationTitle("模拟导航")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") {
+                        dismiss()
+                    }
+                }
+
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("使用路线") {
+                        guard let startSelection, let endSelection else { return }
+                        onApply(startSelection, endSelection)
+                        dismiss()
+                    }
+                    .disabled(!canApply)
+                }
+            }
+        }
+        // 纯原生单一恒定液态玻璃档位：全程不变高也不变矮，首次/二次弹键盘完全一致，彻底杜绝撞顶变实心与缩成两行
+        .presentationDetents([.height(fixedSheetHeight)])
+        .presentationDragIndicator(.visible)
+        .sheet(isPresented: $showBookmarkPicker) {
+            bookmarkPickerSheet
+        }
+        .onChange(of: focusedField) { _, newValue in
+            if let newValue {
+                lastFocusedField = newValue
+            }
+        }
+        .onAppear {
+            if let start = startSelection, (start.address?.isEmpty ?? true) {
+                resolveAddress(for: start.coordinate, field: .start)
+            }
+            if let end = endSelection, (end.address?.isEmpty ?? true) {
+                resolveAddress(for: end.coordinate, field: .end)
+            }
+            if startSelection == nil {
+                focusedField = .start
+            } else if endSelection == nil {
+                focusedField = .end
+            }
         }
     }
 
-    private var dismissDragGesture: some Gesture {
-        DragGesture(minimumDistance: 8)
-            .onChanged { value in
-                if value.translation.height > 0 {
-                    dragOffset = value.translation.height
-                }
-            }
-            .onEnded { value in
-                if value.translation.height > 110 || value.predictedEndTranslation.height > 260 {
-                    dismissSheet()
-                } else {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                        dragOffset = 0
-                    }
-                }
-            }
-    }
-
-    private func dismissSheet() {
-        focusedField = nil
-        backdropVisible = false
-        dismiss()
+    /// 原生 .sheet 单一恒定高度：按"可用高度 - 常见中文键盘高度(346pt)"取 92% 安全值，确保弹键盘绝不撞顶且常驻约 4 行结果空间
+    private var fixedSheetHeight: CGFloat {
+        let estimatedKeyboardHeight: CGFloat = 346
+        let safeHeight = (availableScreenHeight() - estimatedKeyboardHeight) * 0.92
+        return min(max(safeHeight, 360), 460)
     }
 
     private func routeField(
