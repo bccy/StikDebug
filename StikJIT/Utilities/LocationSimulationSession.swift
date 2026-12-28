@@ -173,6 +173,8 @@ final class LocationSimulationSession: ObservableObject {
         routePlaybackTask = Task { [weak self] in
             guard let self else { return }
             var lastSuccessfulCoordinate = firstCoordinate
+            var lastLiveActivityPercent = 0
+            var lastLiveActivityUpdate = Date.distantPast
 
             for (index, sample) in samples.dropFirst().enumerated() {
                 try? await Task.sleep(for: .seconds(sample.delayFromPrevious))
@@ -211,14 +213,22 @@ final class LocationSimulationSession: ObservableObject {
                 self.routePlaybackCoordinate = sample.coordinate
                 self.simulatedCoordinate = sample.coordinate
                 self.routeProgress = progress
-                KeepAliveLiveActivity.update(
-                    self.liveActivity,
-                    work: .route,
-                    detail: detail,
-                    isPaused: self.isRoutePaused,
-                    routeProgress: progress,
-                    routeMetrics: metrics
-                )
+
+                // 灵动岛刷新节流：进度变化 ≥1% 且距上次推送 ≥2 秒才更新，视觉一致但大幅减少后台 IPC 耗电
+                let currentPercent = Int((progress * 100).rounded(.down))
+                let now = Date()
+                if currentPercent != lastLiveActivityPercent || now.timeIntervalSince(lastLiveActivityUpdate) >= 2.0 {
+                    lastLiveActivityPercent = currentPercent
+                    lastLiveActivityUpdate = now
+                    KeepAliveLiveActivity.update(
+                        self.liveActivity,
+                        work: .route,
+                        detail: detail,
+                        isPaused: self.isRoutePaused,
+                        routeProgress: progress,
+                        routeMetrics: metrics
+                    )
+                }
             }
 
             self.isRouteRunning = false

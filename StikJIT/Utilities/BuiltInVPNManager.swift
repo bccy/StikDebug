@@ -20,6 +20,7 @@ final class BuiltInVPNManager: ObservableObject {
 
     @Published private(set) var status: NEVPNStatus = .invalid
     @Published private(set) var isLoopbackReachable = false
+    @Published private(set) var isStartingConnection = false
     private var manager: NETunnelProviderManager?
     private var statusObserver: NSObjectProtocol?
     private var loadTask: Task<Void, Never>?
@@ -91,12 +92,14 @@ final class BuiltInVPNManager: ObservableObject {
             return await connectTask.value
         }
 
+        isStartingConnection = true
         let task = Task<Bool, Never> { @MainActor in
             await self.performEnsureConnected(timeout: timeout)
         }
         connectTask = task
         let result = await task.value
         connectTask = nil
+        isStartingConnection = false
         return result
     }
 

@@ -700,11 +700,14 @@ struct LocationSimulationView: View {
         if isCellularBlockingSimulation {
             return .cellularBlocked
         }
-        if isRefreshingReadiness || builtInVPN.status == .connecting || builtInVPN.status == .reasserting {
-            return .checking
-        }
         if builtInVPN.isServiceConnected {
             return .ready
+        }
+        if builtInVPN.isStartingConnection || builtInVPN.status == .connecting || builtInVPN.status == .reasserting {
+            return .connecting
+        }
+        if isRefreshingReadiness {
+            return .checking
         }
         return .disconnected
     }
@@ -2591,6 +2594,7 @@ private struct RouteSearchSheet: View {
     @State private var lastFocusedField: RouteSearchField = .start
     @State private var keyboardHeight: CGFloat = 0
     @State private var showBookmarkPicker = false
+    @State private var selectedDetent: PresentationDetent = .height(300)
 
     init(
         initialStart: RouteSearchSelection?,
@@ -2736,8 +2740,8 @@ private struct RouteSearchSheet: View {
                 }
             }
         }
-        // 锁定在液态玻璃安全高度内，防止有搜索结果时点击输入框被键盘顶成全屏实心背景
-        .presentationDetents([.height(sheetHeight)])
+        // 双液态玻璃高度档位（绝不包含 .large）：收起键盘时宽敞浏览搜索结果，点击输入框时先缩回防撞顶
+        .presentationDetents(availableDetents, selection: $selectedDetent)
         .presentationDragIndicator(.visible)
         .sheet(isPresented: $showBookmarkPicker) {
             bookmarkPickerSheet
@@ -2745,15 +2749,26 @@ private struct RouteSearchSheet: View {
         .onChange(of: focusedField) { _, newValue in
             if let newValue {
                 lastFocusedField = newValue
+                selectedDetent = keyboardDetent
+            } else {
+                selectedDetent = activeResults.isEmpty ? compactIdleDetent : expandedResultsDetent
             }
+        }
+        .onChange(of: activeResults.isEmpty) { _, isEmpty in
+            guard focusedField == nil else { return }
+            selectedDetent = isEmpty ? compactIdleDetent : expandedResultsDetent
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { notification in
             if let frame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect {
                 keyboardHeight = frame.height
             }
+            selectedDetent = keyboardDetent
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
             keyboardHeight = 0
+            if focusedField == nil {
+                selectedDetent = activeResults.isEmpty ? compactIdleDetent : expandedResultsDetent
+            }
         }
         .onAppear {
             if let start = startSelection, (start.address?.isEmpty ?? true) {
@@ -2763,27 +2778,39 @@ private struct RouteSearchSheet: View {
                 resolveAddress(for: end.coordinate, field: .end)
             }
             if startSelection == nil {
+                selectedDetent = keyboardDetent
                 focusedField = .start
             } else if endSelection == nil {
+                selectedDetent = keyboardDetent
                 focusedField = .end
+            } else {
+                selectedDetent = compactIdleDetent
             }
         }
     }
 
-    private var sheetHeight: CGFloat {
+    private var keyboardDetent: PresentationDetent {
         let screenHeight = availableScreenHeight()
-        if focusedField != nil {
-            // 键盘弹出时系统会上移整个 Sheet，严格预留顶部地图视野，杜绝撞顶转实心背景
-            let keyboard = max(keyboardHeight, 320)
-            let safeGlassBudget = max(screenHeight - keyboard - 160, 240)
-            return min(safeGlassBudget, 350)
+        let keyboard = max(keyboardHeight, 310)
+        let safeGlassBudget = max(screenHeight - keyboard - 150, 260)
+        return .height(min(safeGlassBudget, 350))
+    }
+
+    private var compactIdleDetent: PresentationDetent {
+        .height(300)
+    }
+
+    private var expandedResultsDetent: PresentationDetent {
+        let screenHeight = availableScreenHeight()
+        // 封顶 62% 屏高（最高 540pt）：留出约 260pt 独立滚动结果区，同时稳稳保持液态玻璃不转实心背景
+        return .height(min(screenHeight * 0.62, 540))
+    }
+
+    private var availableDetents: Set<PresentationDetent> {
+        if activeResults.isEmpty {
+            return [compactIdleDetent, keyboardDetent]
         }
-        // 键盘收起时也限制高度上限，确保再次点击输入框弹出键盘瞬间 (H + 键盘) 不撞顶变实心
-        let resultsHeight: CGFloat = activeResults.isEmpty
-            ? 0
-            : min(CGFloat(activeResults.count) * 50, 145)
-        let desiredHeight = activeResults.isEmpty ? 280 : (255 + resultsHeight)
-        return min(desiredHeight, min(screenHeight * 0.46, 400))
+        return [keyboardDetent, expandedResultsDetent]
     }
 
     private func routeField(
@@ -2810,6 +2837,11 @@ private struct RouteSearchSheet: View {
                     .autocorrectionDisabled()
                     .focused($focusedField, equals: field)
                     .submitLabel(field == .start ? .next : .done)
+                    .simultaneousGesture(
+                        TapGesture().onEnded {
+                            selectedDetent = keyboardDetent
+                        }
+                    )
                     .onChange(of: text.wrappedValue) { _, newValue in
                         errorMessage = nil
                         update(query: newValue, for: field)

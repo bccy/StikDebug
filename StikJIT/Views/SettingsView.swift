@@ -50,35 +50,46 @@ struct SettingsView: View {
 
     private var overallStatusTitle: String {
         if !hasPairingFile { return "未配对" }
-        if isCheckingLoopback || isConnectingVPN || builtInVPN.status == .connecting || builtInVPN.status == .reasserting {
+        if builtInVPN.isServiceConnected { return "已就绪" }
+        if builtInVPN.isStartingConnection || isConnectingVPN || builtInVPN.status == .connecting || builtInVPN.status == .reasserting {
+            return "连接中"
+        }
+        if isCheckingLoopback {
             return "检测中"
         }
-        if builtInVPN.isServiceConnected { return "已就绪" }
         return "未连接"
     }
 
     private var overallStatusColor: Color {
         if overallReady { return .green }
-        if isCheckingLoopback || isConnectingVPN || builtInVPN.status == .connecting || builtInVPN.status == .reasserting {
+        if builtInVPN.isStartingConnection || isConnectingVPN || builtInVPN.status == .connecting || builtInVPN.status == .reasserting {
+            return .blue
+        }
+        if isCheckingLoopback {
             return .secondary
         }
         return .orange
     }
 
     private var vpnStatusText: String {
-        switch builtInVPN.status {
-        case .connected:
+        if builtInVPN.status == .connected {
             return "内置 VPN 已连接"
-        case .connecting, .reasserting:
+        }
+        if builtInVPN.isLoopbackReachable {
+            return "外部回环已连通"
+        }
+        if builtInVPN.isStartingConnection || builtInVPN.status == .connecting || builtInVPN.status == .reasserting {
             return "内置 VPN 连接中…"
+        }
+        switch builtInVPN.status {
         case .disconnecting:
             return "正在断开…"
         case .disconnected:
-            return builtInVPN.isLoopbackReachable ? "外部回环已连通" : "未连接"
+            return "未连接"
         case .invalid:
-            return builtInVPN.isLoopbackReachable ? "外部回环已连通" : "未配置"
-        @unknown default:
-            return builtInVPN.isLoopbackReachable ? "外部回环已连通" : "未知"
+            return "未配置"
+        default:
+            return "未知"
         }
     }
 
@@ -86,7 +97,7 @@ struct SettingsView: View {
         if builtInVPN.status == .connected || builtInVPN.isLoopbackReachable {
             return .green
         }
-        if builtInVPN.status == .connecting || builtInVPN.status == .reasserting {
+        if builtInVPN.isStartingConnection || builtInVPN.status == .connecting || builtInVPN.status == .reasserting {
             return .blue
         }
         return .orange

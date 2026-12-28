@@ -131,6 +131,7 @@ enum LocationReadinessState {
     case ready
     case simulating
     case navigating
+    case connecting
     case checking
     case cellularBlocked
     case needsPairing
@@ -141,6 +142,7 @@ enum LocationReadinessState {
         case .ready: return "就绪"
         case .simulating: return "模拟中"
         case .navigating: return "导航中"
+        case .connecting: return "连接中"
         case .checking: return "检测中"
         case .cellularBlocked: return "蜂窝受限"
         case .needsPairing: return "未配对"
@@ -151,7 +153,7 @@ enum LocationReadinessState {
     var dotColor: Color {
         switch self {
         case .ready, .navigating: return .green
-        case .simulating: return .blue
+        case .simulating, .connecting: return .blue
         case .checking: return .secondary
         case .cellularBlocked, .needsPairing, .disconnected: return .orange
         }
@@ -162,6 +164,7 @@ enum LocationReadinessState {
         case .ready: return "定位模拟已就绪"
         case .simulating: return "正在模拟固定位置"
         case .navigating: return "正在模拟路线导航"
+        case .connecting: return "正在连接回环服务…"
         case .checking: return "正在检测连接状态…"
         case .cellularBlocked: return "当前处于移动数据网络"
         case .needsPairing: return "尚未导入设备配对文件"
@@ -177,6 +180,8 @@ enum LocationReadinessState {
             return "设备当前正在上报模拟位置，停止后将自动恢复真实定位。"
         case .navigating:
             return "设备正在沿规划路径移动，可随时暂停或停止恢复真实位置。"
+        case .connecting:
+            return "正在检测外部回环并自动启动内置本地回环服务，请稍候。"
         case .checking:
             return "正在检测本机回环连通性与内置定位服务状态。"
         case .cellularBlocked:
@@ -238,8 +243,8 @@ struct ReadinessDetailSheet: View {
         if vpnStatus == .connected {
             return "内置 VPN 已连接"
         }
-        if vpnStatus == .connecting || vpnStatus == .reasserting {
-            return "内置 VPN 连接中"
+        if vpnStatus == .connecting || vpnStatus == .reasserting || state == .connecting {
+            return "内置 VPN 连接中…"
         }
         if isLoopbackReachable {
             return "外部回环已连通"
