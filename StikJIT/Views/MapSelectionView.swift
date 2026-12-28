@@ -2592,7 +2592,10 @@ private struct RouteSearchSheet: View {
     @State private var errorMessage: String?
     @FocusState private var focusedField: RouteSearchField?
     @State private var lastFocusedField: RouteSearchField = .start
+    @State private var isEditingKeyboard = true
+    @State private var pendingFocusRequestID = UUID()
     @State private var showBookmarkPicker = false
+    @State private var selectedDetent: PresentationDetent = .height(360)
 
     init(
         initialStart: RouteSearchSelection?,
@@ -2738,8 +2741,10 @@ private struct RouteSearchSheet: View {
                 }
             }
         }
-        // 纯原生单一恒定液态玻璃档位：全程不变高也不变矮，首次/二次弹键盘完全一致，彻底杜绝撞顶变实心与缩成两行
-        .presentationDetents([.height(fixedSheetHeight)])
+        // 纯原生双态液态玻璃高度（绝不包含 .large）：
+        // 弹键盘时锁定 ~38% 屏高（顶边落在「就绪」胶囊下方，不顶高、不变实心）；
+        // 收起键盘且有结果时展开至 ~68% 屏高（不压低）；键盘态 detents 集合只含低档位，彻底禁止 UIKit 自动升格撞顶
+        .presentationDetents(availableDetents, selection: $selectedDetent)
         .presentationDragIndicator(.visible)
         .sheet(isPresented: $showBookmarkPicker) {
             bookmarkPickerSheet
@@ -2747,7 +2752,24 @@ private struct RouteSearchSheet: View {
         .onChange(of: focusedField) { _, newValue in
             if let newValue {
                 lastFocusedField = newValue
+                isEditingKeyboard = true
+                selectedDetent = keyboardDetent
+            } else {
+                isEditingKeyboard = false
+                selectedDetent = activeResults.isEmpty ? keyboardDetent : expandedResultsDetent
             }
+        }
+        .onChange(of: activeResults.isEmpty) { _, isEmpty in
+            guard !isEditingKeyboard && focusedField == nil else { return }
+            selectedDetent = isEmpty ? keyboardDetent : expandedResultsDetent
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            pendingFocusRequestID = UUID()
+            isEditingKeyboard = false
+            if focusedField != nil {
+                focusedField = nil
+            }
+            selectedDetent = activeResults.isEmpty ? keyboardDetent : expandedResultsDetent
         }
         .onAppear {
             if let start = startSelection, (start.address?.isEmpty ?? true) {
@@ -2756,19 +2778,58 @@ private struct RouteSearchSheet: View {
             if let end = endSelection, (end.address?.isEmpty ?? true) {
                 resolveAddress(for: end.coordinate, field: .end)
             }
+            selectedDetent = keyboardDetent
             if startSelection == nil {
+                isEditingKeyboard = true
                 focusedField = .start
             } else if endSelection == nil {
+                isEditingKeyboard = true
                 focusedField = .end
+            } else {
+                isEditingKeyboard = false
             }
         }
     }
 
-    /// 原生 .sheet 单一恒定高度：按"可用高度 - 常见中文键盘高度(346pt)"取 92% 安全值，确保弹键盘绝不撞顶且常驻约 4 行结果空间
-    private var fixedSheetHeight: CGFloat {
-        let estimatedKeyboardHeight: CGFloat = 346
-        let safeHeight = (availableScreenHeight() - estimatedKeyboardHeight) * 0.92
-        return min(max(safeHeight, 360), 460)
+    /// 键盘弹出态恒定高度：占屏约 38%（340~375pt），不随键盘微调抖动；叠加键盘后顶边约在屏高 78%，不遮挡「就绪」胶囊且常驻 3+ 行结果
+    private var keyboardDetent: PresentationDetent {
+        let screenHeight = UIScreen.main.bounds.height
+        return .height(min(max(screenHeight * 0.38, 340), 375))
+    }
+
+    /// 收起键盘浏览结果态高度：占屏约 68%（540~640pt），宽敞展示 7~8 行结果且保持液态玻璃不转实心
+    private var expandedResultsDetent: PresentationDetent {
+        let screenHeight = UIScreen.main.bounds.height
+        return .height(min(max(screenHeight * 0.68, 540), 640))
+    }
+
+    private var availableDetents: Set<PresentationDetent> {
+        if isEditingKeyboard || focusedField != nil || activeResults.isEmpty {
+            return [keyboardDetent]
+        }
+        return [expandedResultsDetent]
+    }
+
+    private var needsPreFocusShrink: Bool {
+        !isEditingKeyboard && focusedField == nil && selectedDetent == expandedResultsDetent
+    }
+
+    private func focusFieldSafely(_ field: RouteSearchField) {
+        let wasExpanded = (selectedDetent == expandedResultsDetent)
+        lastFocusedField = field
+        isEditingKeyboard = true
+        selectedDetent = keyboardDetent
+        let requestID = UUID()
+        pendingFocusRequestID = requestID
+        if wasExpanded {
+            // 先把 detents 集合收敛为唯一低档位并等 Sheet 落位，再触发获焦弹键盘，彻底杜绝二次点击撞顶变实心
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
+                guard pendingFocusRequestID == requestID, isEditingKeyboard else { return }
+                focusedField = field
+            }
+        } else {
+            focusedField = field
+        }
     }
 
     private func routeField(
@@ -2787,25 +2848,34 @@ private struct RouteSearchSheet: View {
                 .foregroundStyle(.secondary)
 
             HStack(spacing: 10) {
-                Image(systemName: icon)
-                    .foregroundStyle(tint)
+                HStack(spacing: 10) {
+                    Image(systemName: icon)
+                        .foregroundStyle(tint)
 
-                TextField(title, text: text)
-                    .textInputAutocapitalization(.words)
-                    .autocorrectionDisabled()
-                    .focused($focusedField, equals: field)
-                    .submitLabel(field == .start ? .next : .done)
-                    .onChange(of: text.wrappedValue) { _, newValue in
-                        errorMessage = nil
-                        update(query: newValue, for: field)
-                    }
-                    .onSubmit {
-                        if field == .start {
-                            focusedField = .end
-                        } else {
-                            focusedField = nil
+                    TextField(title, text: text)
+                        .textInputAutocapitalization(.words)
+                        .autocorrectionDisabled()
+                        .focused($focusedField, equals: field)
+                        .submitLabel(field == .start ? .next : .done)
+                        .allowsHitTesting(!needsPreFocusShrink)
+                        .onChange(of: text.wrappedValue) { _, newValue in
+                            errorMessage = nil
+                            update(query: newValue, for: field)
                         }
+                        .onSubmit {
+                            if field == .start {
+                                focusedField = .end
+                            } else {
+                                focusedField = nil
+                            }
+                        }
+                }
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    if needsPreFocusShrink {
+                        focusFieldSafely(field)
                     }
+                }
 
                 if showsCurrentLocationButton {
                     Button {
@@ -2823,6 +2893,8 @@ private struct RouteSearchSheet: View {
 
                 if showsBookmarkButton {
                     Button {
+                        pendingFocusRequestID = UUID()
+                        isEditingKeyboard = false
                         focusedField = nil
                         showBookmarkPicker = true
                     } label: {
@@ -2869,7 +2941,7 @@ private struct RouteSearchSheet: View {
         startCompleter.results = []
         errorMessage = nil
         resolveAddress(for: location, field: .start)
-        focusedField = .end
+        focusFieldSafely(.end)
     }
 
     private func applyBookmarkAsEnd(_ bookmark: LocationBookmark) {
@@ -3030,13 +3102,15 @@ private struct RouteSearchSheet: View {
                     startSelection = selection
                     startQuery = title
                     startCompleter.results = []
-                    focusedField = .end
+                    focusFieldSafely(.end)
                 case .end:
                     isResolvingEndAddress = false
                     endSelection = selection
                     endQuery = title
                     endCompleter.results = []
+                    isEditingKeyboard = false
                     focusedField = nil
+                    selectedDetent = keyboardDetent
                 }
             }
         }
