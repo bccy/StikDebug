@@ -265,9 +265,46 @@ struct LocationBookmark: Identifiable, Codable, Equatable {
     var name: String
     var latitude: Double
     var longitude: Double
+    var address: String? = nil
 
     var coordinate: CLLocationCoordinate2D {
         CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+    }
+}
+
+/// 统一反查地图坐标（GCJ-02）对应的中文地址文本（高德优先，离线/海外回退 CLGeocoder）
+private func resolveHumanReadableAddress(for coordinate: CLLocationCoordinate2D) async -> String? {
+    if let amapPlace = await AmapRouteService.reverseGeocode(coordinate: coordinate) {
+        let title = amapPlace.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let subtitle = amapPlace.subtitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !subtitle.isEmpty && !title.isEmpty && !subtitle.contains(title) && !title.contains(subtitle) {
+            return "\(subtitle) · \(title)"
+        }
+        if !subtitle.isEmpty { return subtitle }
+        if !title.isEmpty { return title }
+    }
+
+    return await withCheckedContinuation { continuation in
+        let location = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
+        CLGeocoder().reverseGeocodeLocation(location) { placemarks, _ in
+            guard let placemark = placemarks?.first else {
+                continuation.resume(returning: nil)
+                return
+            }
+            let parts = [
+                placemark.locality,
+                placemark.subLocality,
+                placemark.thoroughfare,
+                placemark.name
+            ]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            var unique: [String] = []
+            for part in parts where !unique.contains(part) {
+                unique.append(part)
+            }
+            continuation.resume(returning: unique.isEmpty ? nil : unique.joined(separator: " "))
+        }
     }
 }
 
@@ -1384,13 +1421,14 @@ struct LocationSimulationView: View {
 
     private var bookmarksSheet: some View {
         BookmarksView(bookmarks: $bookmarks) { bookmark in
+            let cachedAddress = bookmark.address?.trimmingCharacters(in: .whitespacesAndNewlines)
             applySelection(
                 bookmark.coordinate,
                 title: bookmark.name,
-                subtitle: nil,
+                subtitle: (cachedAddress?.isEmpty == false) ? cachedAddress : nil,
                 jumpCameraWhileNavigating: true
             )
-            if !isRouteRunning {
+            if !isRouteRunning && (cachedAddress?.isEmpty ?? true) {
                 resolvePlaceName(for: bookmark.coordinate, preserveTitle: true)
             }
             showBookmarks = false
@@ -1441,7 +1479,7 @@ struct LocationSimulationView: View {
     }
 
     private var bookmarksSheetHeight: CGFloat {
-        let rowHeight: CGFloat = 50
+        let rowHeight: CGFloat = 60
         let headerHeight: CGFloat = 84
         let maxHeight = availableScreenHeight() * 0.92
         let contentHeight = bookmarks.isEmpty
@@ -1481,6 +1519,25 @@ struct LocationSimulationView: View {
         guard let data = UserDefaults.standard.data(forKey: "locationBookmarks"),
               let decoded = try? JSONDecoder().decode([LocationBookmark].self, from: data) else { return }
         bookmarks = decoded
+        backfillMissingBookmarkAddresses()
+    }
+
+    private func backfillMissingBookmarkAddresses() {
+        let missing = bookmarks.filter { ($0.address?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) }
+        guard !missing.isEmpty else { return }
+        Task {
+            for item in missing {
+                guard let resolved = await resolveHumanReadableAddress(for: item.coordinate),
+                      !resolved.isEmpty else { continue }
+                await MainActor.run {
+                    if let idx = bookmarks.firstIndex(where: { $0.id == item.id }),
+                       (bookmarks[idx].address?.isEmpty ?? true) {
+                        bookmarks[idx].address = resolved
+                        saveBookmarks()
+                    }
+                }
+            }
+        }
     }
 
     private func saveBookmarks() {
@@ -1492,14 +1549,31 @@ struct LocationSimulationView: View {
     private func addBookmark() {
         guard let coord = coordinate else { return }
         let name = newBookmarkName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallbackName = selectedPlaceTitle.isEmpty ? "已选位置" : selectedPlaceTitle
+        let initialAddress: String?
+        if !selectedPlaceSubtitle.isEmpty && !selectedPlaceTitle.isEmpty && selectedPlaceTitle != name {
+            initialAddress = "\(selectedPlaceSubtitle) · \(selectedPlaceTitle)"
+        } else if !selectedPlaceSubtitle.isEmpty {
+            initialAddress = selectedPlaceSubtitle
+        } else if !selectedPlaceTitle.isEmpty && selectedPlaceTitle != name {
+            initialAddress = selectedPlaceTitle
+        } else {
+            initialAddress = nil
+        }
+
         let bookmark = LocationBookmark(
-            name: name.isEmpty ? String(format: "%.4f, %.4f", coord.latitude, coord.longitude) : name,
+            name: name.isEmpty ? fallbackName : name,
             latitude: coord.latitude,
-            longitude: coord.longitude
+            longitude: coord.longitude,
+            address: initialAddress
         )
         bookmarks.append(bookmark)
         saveBookmarks()
         newBookmarkName = ""
+
+        if initialAddress == nil {
+            backfillMissingBookmarkAddresses()
+        }
     }
 
     // MARK: - Location
@@ -2785,13 +2859,20 @@ private struct RouteSearchSheet: View {
     }
 
     private func applyBookmarkAsEnd(_ bookmark: LocationBookmark) {
+        let cachedAddress = bookmark.address?.trimmingCharacters(in: .whitespacesAndNewlines)
         endQuery = bookmark.name
-        endSelection = RouteSearchSelection(title: bookmark.name, coordinate: bookmark.coordinate, address: nil)
+        endSelection = RouteSearchSelection(
+            title: bookmark.name,
+            coordinate: bookmark.coordinate,
+            address: (cachedAddress?.isEmpty == false) ? cachedAddress : nil
+        )
         endCompleter.results = []
         errorMessage = nil
         showBookmarkPicker = false
         focusedField = nil
-        resolveAddress(for: bookmark.coordinate, field: .end)
+        if cachedAddress?.isEmpty ?? true {
+            resolveAddress(for: bookmark.coordinate, field: .end)
+        }
     }
 
     private func resolveAddress(for coordinate: CLLocationCoordinate2D, field: RouteSearchField) {
@@ -2805,34 +2886,7 @@ private struct RouteSearchSheet: View {
         }
 
         Task {
-            let resolvedText: String?
-            if let amapPlace = await AmapRouteService.reverseGeocode(coordinate: coordinate) {
-                let parts = [amapPlace.title, amapPlace.subtitle].filter { !$0.isEmpty }
-                resolvedText = parts.isEmpty ? nil : parts.joined(separator: " · ")
-            } else {
-                resolvedText = await withCheckedContinuation { continuation in
-                    let location = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
-                    CLGeocoder().reverseGeocodeLocation(location) { placemarks, _ in
-                        guard let placemark = placemarks?.first else {
-                            continuation.resume(returning: nil)
-                            return
-                        }
-                        let parts = [
-                            placemark.locality,
-                            placemark.subLocality,
-                            placemark.thoroughfare,
-                            placemark.name
-                        ]
-                        .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-                        .filter { !$0.isEmpty }
-                        var unique: [String] = []
-                        for part in parts where !unique.contains(part) {
-                            unique.append(part)
-                        }
-                        continuation.resume(returning: unique.isEmpty ? nil : unique.joined(separator: " "))
-                    }
-                }
-            }
+            let resolvedText = await resolveHumanReadableAddress(for: coordinate)
 
             await MainActor.run {
                 if field == .start {
@@ -2871,6 +2925,12 @@ private struct RouteSearchSheet: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(bookmark.name)
                                     .foregroundStyle(.primary)
+                                if let address = bookmark.address, !address.isEmpty {
+                                    Text(address)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .contentShape(Rectangle())
@@ -2899,7 +2959,7 @@ private struct RouteSearchSheet: View {
     }
 
     private var bookmarkPickerHeight: CGFloat {
-        let rowHeight: CGFloat = 52
+        let rowHeight: CGFloat = 60
         let headerHeight: CGFloat = 84
         let maxHeight = availableScreenHeight() * 0.92
         let contentHeight = bookmarks.isEmpty
@@ -3001,11 +3061,23 @@ struct BookmarksView: View {
                             Button {
                                 onSelect(bookmark)
                             } label: {
-                                Text(bookmark.name)
-                                    .foregroundStyle(.primary)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(.vertical, 4)
-                                    .contentShape(Rectangle())
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(bookmark.name)
+                                        .foregroundStyle(.primary)
+                                    if let address = bookmark.address, !address.isEmpty {
+                                        Text(address)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    } else {
+                                        Text("正在获取地址…")
+                                            .font(.caption)
+                                            .foregroundStyle(.tertiary)
+                                            .lineLimit(1)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                             .listRowBackground(Color.clear)
@@ -3036,6 +3108,19 @@ struct BookmarksView: View {
             }
             .navigationTitle("收藏")
             .navigationBarTitleDisplayMode(.inline)
+            .task {
+                let missing = bookmarks.filter { ($0.address?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) }
+                for item in missing {
+                    guard let resolved = await resolveHumanReadableAddress(for: item.coordinate),
+                          !resolved.isEmpty else { continue }
+                    await MainActor.run {
+                        if let idx = bookmarks.firstIndex(where: { $0.id == item.id }),
+                           (bookmarks[idx].address?.isEmpty ?? true) {
+                            bookmarks[idx].address = resolved
+                        }
+                    }
+                }
+            }
             .alert("编辑收藏", isPresented: isEditorPresented) {
                 TextField("地址名称", text: $nameText)
                 Button("保存") { saveEdit() }
