@@ -1100,8 +1100,9 @@ struct LocationSimulationView: View {
             .onChange(of: bookmarks) { _, _ in
                 saveBookmarks()
             }
-            .sheet(isPresented: $showRouteSearch) {
+            .fullScreenCover(isPresented: $showRouteSearch) {
                 routeSearchSheet
+                    .presentationBackground(.clear)
             }
             .sheet(isPresented: $showReadinessSheet) {
                 readinessSheet
@@ -2593,9 +2594,9 @@ private struct RouteSearchSheet: View {
     @FocusState private var focusedField: RouteSearchField?
     @State private var lastFocusedField: RouteSearchField = .start
     @State private var keyboardHeight: CGFloat = 0
-    @State private var isEditingKeyboard = true
     @State private var showBookmarkPicker = false
-    @State private var selectedDetent: PresentationDetent = .height(350)
+    @State private var backdropVisible = false
+    @State private var dragOffset: CGFloat = 0
 
     init(
         initialStart: RouteSearchSelection?,
@@ -2631,45 +2632,153 @@ private struct RouteSearchSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
-            VStack(alignment: .leading, spacing: 0) {
-                // 上方固定输入区：起点与终点始终固定，不随下方搜索结果一起滑动
-                VStack(alignment: .leading, spacing: 14) {
-                    routeField(
-                        title: "起点",
-                        icon: "circle.fill",
-                        tint: .green,
-                        text: $startQuery,
-                        selection: startSelection,
-                        field: .start,
-                        showsCurrentLocationButton: true
-                    )
+        ZStack(alignment: .bottom) {
+            Color.black.opacity(backdropVisible ? 0.18 : 0.001)
+                .ignoresSafeArea()
+                .onTapGesture {
+                    dismissSheet()
+                }
 
-                    routeField(
-                        title: "终点",
-                        icon: "flag.checkered.circle.fill",
-                        tint: .red,
-                        text: $endQuery,
-                        selection: endSelection,
-                        field: .end,
-                        showsBookmarkButton: true
-                    )
+            sheetCard
+                .frame(maxWidth: .infinity)
+                .frame(height: fixedSheetHeight)
+                .clipShape(RoundedRectangle(cornerRadius: 38, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 38, style: .continuous))
+                .modifier(GlassCardModifier(cornerRadius: 38))
+                .padding(.horizontal, 8)
+                .padding(.bottom, 8)
+                .offset(y: max(dragOffset, 0))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .ignoresSafeArea(.container, edges: .bottom)
+        .ignoresSafeArea(.keyboard, edges: .bottom)
+        .sheet(isPresented: $showBookmarkPicker) {
+            bookmarkPickerSheet
+        }
+        .onChange(of: focusedField) { _, newValue in
+            if let newValue {
+                lastFocusedField = newValue
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { notification in
+            if let frame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect {
+                keyboardHeight = max(0, UIScreen.main.bounds.maxY - frame.minY)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            keyboardHeight = 0
+        }
+        .onAppear {
+            withAnimation(.easeOut(duration: 0.22)) {
+                backdropVisible = true
+            }
+            if let start = startSelection, (start.address?.isEmpty ?? true) {
+                resolveAddress(for: start.coordinate, field: .start)
+            }
+            if let end = endSelection, (end.address?.isEmpty ?? true) {
+                resolveAddress(for: end.coordinate, field: .end)
+            }
+            if startSelection == nil {
+                focusedField = .start
+            } else if endSelection == nil {
+                focusedField = .end
+            }
+        }
+    }
 
-                    if let errorMessage {
-                        Text(errorMessage)
-                            .font(.footnote)
-                            .foregroundStyle(.red)
+    /// 固定液态玻璃弹窗高度：与键盘弹出时的最高安全液态玻璃位置对齐，无论弹/收键盘、输入或点选结果均纹丝不动
+    private var fixedSheetHeight: CGFloat {
+        let screenHeight = UIScreen.main.bounds.height
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let activeScene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+        let keyWindow = activeScene?.windows.first(where: \.isKeyWindow) ?? activeScene?.windows.first
+        let topInset = keyWindow?.safeAreaInsets.top ?? 59
+        // 顶部留出状态栏 + 搜索框与上方地图视野，底部留 8pt 悬浮圆角边距，永不撞顶转实心
+        let topGap = topInset + 72
+        let bottomMargin: CGFloat = 8
+        return max(screenHeight - topGap - bottomMargin, 480)
+    }
+
+    private var sheetCard: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            // 顶部把手与标题栏（支持下拉关闭）
+            VStack(spacing: 0) {
+                Capsule()
+                    .fill(Color.secondary.opacity(0.45))
+                    .frame(width: 36, height: 5)
+                    .padding(.top, 9)
+                    .padding(.bottom, 4)
+
+                ZStack {
+                    Text("模拟导航")
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+
+                    HStack {
+                        Button("取消") {
+                            dismissSheet()
+                        }
+                        .font(.body)
+                        .foregroundStyle(.primary)
+
+                        Spacer()
+
+                        Button("使用路线") {
+                            guard let startSelection, let endSelection else { return }
+                            focusedField = nil
+                            backdropVisible = false
+                            onApply(startSelection, endSelection)
+                            dismiss()
+                        }
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(canApply ? Color.accentColor : Color.secondary.opacity(0.45))
+                        .disabled(!canApply)
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 10)
-                .padding(.bottom, 10)
+                .padding(.horizontal, 18)
+                .frame(height: 44)
+            }
+            .contentShape(Rectangle())
+            .gesture(dismissDragGesture)
 
-                Divider()
-                    .opacity(activeResults.isEmpty ? 0 : 0.45)
+            // 上方固定输入区：起点与终点始终固定，不随下方搜索结果一起滑动
+            VStack(alignment: .leading, spacing: 10) {
+                routeField(
+                    title: "起点",
+                    icon: "circle.fill",
+                    tint: .green,
+                    text: $startQuery,
+                    selection: startSelection,
+                    field: .start,
+                    showsCurrentLocationButton: true
+                )
 
-                // 下方唯一滚动区：搜索结果独立上下滑动，避免嵌套 ScrollView 抢手势
-                ScrollView {
+                routeField(
+                    title: "终点",
+                    icon: "flag.checkered.circle.fill",
+                    tint: .red,
+                    text: $endQuery,
+                    selection: endSelection,
+                    field: .end,
+                    showsBookmarkButton: true
+                )
+
+                if let errorMessage {
+                    Text(errorMessage)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 4)
+            .padding(.bottom, 8)
+
+            Divider()
+                .opacity(activeResults.isEmpty ? 0 : 0.45)
+
+            // 下方唯一滚动区：搜索结果独立上下滑动；底部内容留白随键盘高度自动适配，但弹窗外框绝不跳动
+            ScrollView {
+                Group {
                     if isResolvingSelection {
                         HStack {
                             ProgressView("正在解析位置…")
@@ -2709,7 +2818,7 @@ private struct RouteSearchSheet: View {
                                 }
                             }
                         }
-                        .padding(.vertical, 4)
+                        .padding(.top, 4)
                     } else {
                         Text("搜索起点和终点来生成路线。")
                             .font(.footnote)
@@ -2719,130 +2828,35 @@ private struct RouteSearchSheet: View {
                             .padding(.vertical, 10)
                     }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .scrollDismissesKeyboard(.interactively)
+                .padding(.bottom, max(keyboardHeight - 8, 16))
             }
-            .navigationTitle("模拟导航")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") {
-                        dismiss()
-                    }
-                }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .scrollDismissesKeyboard(.interactively)
+        }
+    }
 
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("使用路线") {
-                        guard let startSelection, let endSelection else { return }
-                        onApply(startSelection, endSelection)
-                        dismiss()
-                    }
-                    .disabled(!canApply)
+    private var dismissDragGesture: some Gesture {
+        DragGesture(minimumDistance: 8)
+            .onChanged { value in
+                if value.translation.height > 0 {
+                    dragOffset = value.translation.height
                 }
             }
-        }
-        // 单一当前态液态玻璃档位：键盘态绝不把 600pt 放进 detents 集合，彻底禁止 UIKit 弹键盘时自动升格撞顶
-        .presentationDetents(availableDetents, selection: $selectedDetent)
-        .presentationDragIndicator(.visible)
-        .sheet(isPresented: $showBookmarkPicker) {
-            bookmarkPickerSheet
-        }
-        .onChange(of: focusedField) { _, newValue in
-            if let newValue {
-                lastFocusedField = newValue
-                isEditingKeyboard = true
-                selectedDetent = keyboardDetent
-            } else {
-                isEditingKeyboard = false
-                selectedDetent = activeResults.isEmpty ? compactIdleDetent : expandedResultsDetent
+            .onEnded { value in
+                if value.translation.height > 110 || value.predictedEndTranslation.height > 260 {
+                    dismissSheet()
+                } else {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                        dragOffset = 0
+                    }
+                }
             }
-        }
-        .onChange(of: activeResults.isEmpty) { _, isEmpty in
-            guard !isEditingKeyboard && focusedField == nil else { return }
-            selectedDetent = isEmpty ? compactIdleDetent : expandedResultsDetent
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { notification in
-            if let frame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect {
-                keyboardHeight = frame.height
-            }
-            isEditingKeyboard = true
-            selectedDetent = keyboardDetent
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-            keyboardHeight = 0
-            isEditingKeyboard = false
-            // 交互式下拉收键盘时 focusedField 可能滞后，收到隐藏通知直接同步退出焦点并保持有结果高档位
-            if focusedField != nil {
-                focusedField = nil
-            }
-            selectedDetent = activeResults.isEmpty ? compactIdleDetent : expandedResultsDetent
-        }
-        .onAppear {
-            if let start = startSelection, (start.address?.isEmpty ?? true) {
-                resolveAddress(for: start.coordinate, field: .start)
-            }
-            if let end = endSelection, (end.address?.isEmpty ?? true) {
-                resolveAddress(for: end.coordinate, field: .end)
-            }
-            if startSelection == nil {
-                isEditingKeyboard = true
-                selectedDetent = keyboardDetent
-                focusedField = .start
-            } else if endSelection == nil {
-                isEditingKeyboard = true
-                selectedDetent = keyboardDetent
-                focusedField = .end
-            } else {
-                isEditingKeyboard = false
-                selectedDetent = compactIdleDetent
-            }
-        }
     }
 
-    private var keyboardDetent: PresentationDetent {
-        let screenHeight = availableScreenHeight()
-        let keyboard = max(keyboardHeight, 310)
-        let safeGlassBudget = max(screenHeight - keyboard - 150, 260)
-        return .height(min(safeGlassBudget, 350))
-    }
-
-    private var compactIdleDetent: PresentationDetent {
-        .height(300)
-    }
-
-    private var expandedResultsDetent: PresentationDetent {
-        let screenHeight = availableScreenHeight()
-        // 有结果收起键盘时与键盘态顶边基本齐平（最高 66% 屏高 / 600pt），不拉低且稳稳保持液态玻璃
-        return .height(min(screenHeight * 0.66, 600))
-    }
-
-    private var needsPreFocusShrink: Bool {
-        !isEditingKeyboard && focusedField == nil
-    }
-
-    private func focusFieldSafely(_ field: RouteSearchField) {
-        lastFocusedField = field
-        let wasExpanded = !activeResults.isEmpty && !isEditingKeyboard
-        isEditingKeyboard = true
-        selectedDetent = keyboardDetent
-        if wasExpanded {
-            // 先把 detents 集合收敛为唯一 350pt 并等落位，再弹键盘，UIKit 无高档位可升、绝不撞顶
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
-                focusedField = field
-            }
-        } else {
-            focusedField = field
-        }
-    }
-
-    private var availableDetents: Set<PresentationDetent> {
-        if isEditingKeyboard || focusedField != nil {
-            return [keyboardDetent]
-        }
-        if activeResults.isEmpty {
-            return [compactIdleDetent]
-        }
-        return [expandedResultsDetent]
+    private func dismissSheet() {
+        focusedField = nil
+        backdropVisible = false
+        dismiss()
     }
 
     private func routeField(
@@ -2855,7 +2869,7 @@ private struct RouteSearchSheet: View {
         showsCurrentLocationButton: Bool = false,
         showsBookmarkButton: Bool = false
     ) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 4) {
             Text(title)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
@@ -2864,34 +2878,22 @@ private struct RouteSearchSheet: View {
                 Image(systemName: icon)
                     .foregroundStyle(tint)
 
-                ZStack {
-                    TextField(title, text: text)
-                        .textInputAutocapitalization(.words)
-                        .autocorrectionDisabled()
-                        .focused($focusedField, equals: field)
-                        .submitLabel(field == .start ? .next : .done)
-                        .allowsHitTesting(!needsPreFocusShrink)
-                        .onChange(of: text.wrappedValue) { _, newValue in
-                            errorMessage = nil
-                            update(query: newValue, for: field)
-                        }
-                        .onSubmit {
-                            if field == .start {
-                                focusedField = .end
-                            } else {
-                                focusedField = nil
-                            }
-                        }
-
-                    // 非编辑态禁用 TextField 自身命中，由兄弟透明层 100% 接管点击：先移除 600pt 档位再弹键盘
-                    if needsPreFocusShrink {
-                        Color.clear
-                            .contentShape(Rectangle())
-                            .onTapGesture {
-                                focusFieldSafely(field)
-                            }
+                TextField(title, text: text)
+                    .textInputAutocapitalization(.words)
+                    .autocorrectionDisabled()
+                    .focused($focusedField, equals: field)
+                    .submitLabel(field == .start ? .next : .done)
+                    .onChange(of: text.wrappedValue) { _, newValue in
+                        errorMessage = nil
+                        update(query: newValue, for: field)
                     }
-                }
+                    .onSubmit {
+                        if field == .start {
+                            focusedField = .end
+                        } else {
+                            focusedField = nil
+                        }
+                    }
 
                 if showsCurrentLocationButton {
                     Button {
@@ -2923,7 +2925,7 @@ private struct RouteSearchSheet: View {
                 }
             }
             .padding(.horizontal, 2)
-            .padding(.vertical, 4)
+            .padding(.vertical, 3)
 
             let resolvingThisField = (field == .start ? isResolvingStartAddress : isResolvingEndAddress)
             if let selection {
@@ -2955,7 +2957,7 @@ private struct RouteSearchSheet: View {
         startCompleter.results = []
         errorMessage = nil
         resolveAddress(for: location, field: .start)
-        focusFieldSafely(.end)
+        focusedField = .end
     }
 
     private func applyBookmarkAsEnd(_ bookmark: LocationBookmark) {
