@@ -2592,6 +2592,8 @@ private struct RouteSearchSheet: View {
     @State private var errorMessage: String?
     @FocusState private var focusedField: RouteSearchField?
     @State private var lastFocusedField: RouteSearchField = .start
+    @State private var isEditingKeyboard = true
+    @State private var pendingFocusRequestID = UUID()
     @State private var showBookmarkPicker = false
 
     init(
@@ -2631,7 +2633,7 @@ private struct RouteSearchSheet: View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 0) {
                 // 上方固定输入区：起点与终点始终固定，不随下方搜索结果一起滑动
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 14) {
                     routeField(
                         title: "起点",
                         icon: "circle.fill",
@@ -2659,8 +2661,8 @@ private struct RouteSearchSheet: View {
                     }
                 }
                 .padding(.horizontal, 16)
-                .padding(.top, 4)
-                .padding(.bottom, 5)
+                .padding(.top, 10)
+                .padding(.bottom, 10)
 
                 Divider()
                     .opacity(activeResults.isEmpty ? 0 : 0.45)
@@ -2693,7 +2695,7 @@ private struct RouteSearchSheet: View {
                                                 .frame(maxWidth: .infinity, alignment: .leading)
                                         }
                                     }
-                                    .padding(.vertical, 7)
+                                    .padding(.vertical, 10)
                                     .padding(.horizontal, 16)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .contentShape(Rectangle())
@@ -2706,7 +2708,7 @@ private struct RouteSearchSheet: View {
                                 }
                             }
                         }
-                        .padding(.vertical, 2)
+                        .padding(.vertical, 4)
                     } else {
                         Text("搜索起点和终点来生成路线。")
                             .font(.footnote)
@@ -2738,15 +2740,25 @@ private struct RouteSearchSheet: View {
                 }
             }
         }
-        // 纯原生单一固定折中液态玻璃高度：全程不变高、不变矮，零闪跳、零残影，首次/二次弹键盘绝不撞顶变实心
-        .presentationDetents([.height(fixedSheetHeight)])
-        .presentationDragIndicator(.visible)
+        // 通过 UIKit 原生单一稳定 Detent + animateChanges { invalidateDetents() } 平滑过渡高度，
+        // 避免 SwiftUI 替换 detent ID 引发闪跳，同时不改动任何内部行距样式
+        .background(RouteSheetDetentBinder(height: currentSheetHeight))
         .sheet(isPresented: $showBookmarkPicker) {
             bookmarkPickerSheet
         }
         .onChange(of: focusedField) { _, newValue in
             if let newValue {
                 lastFocusedField = newValue
+                isEditingKeyboard = true
+            } else {
+                isEditingKeyboard = false
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            pendingFocusRequestID = UUID()
+            isEditingKeyboard = false
+            if focusedField != nil {
+                focusedField = nil
             }
         }
         .onAppear {
@@ -2757,17 +2769,54 @@ private struct RouteSearchSheet: View {
                 resolveAddress(for: end.coordinate, field: .end)
             }
             if startSelection == nil {
+                isEditingKeyboard = true
                 focusedField = .start
             } else if endSelection == nil {
+                isEditingKeyboard = true
                 focusedField = .end
+            } else {
+                isEditingKeyboard = false
             }
         }
     }
 
-    /// 恒定折中液态玻璃高度（约 368~378pt）：弹键盘时完整露出顶部搜索栏与「就绪」检测胶囊，紧凑行距下收键盘仍保持 4 条结果显示
-    private var fixedSheetHeight: CGFloat {
+    /// 键盘弹出态高度（约 345~356pt）：压低至顶部「就绪」检测胶囊下方，不遮挡胶囊、不撞顶变实心
+    private var keyboardSheetHeight: CGFloat {
         let screenHeight = UIScreen.main.bounds.height
-        return min(max(screenHeight * 0.395, 345), 378)
+        return min(max(screenHeight * 0.37, 330), 356)
+    }
+
+    /// 收起键盘浏览态高度（约 540~575pt）：保持原始行距与样式不变，自然展示约 6 条搜索结果
+    private var browsingSheetHeight: CGFloat {
+        let screenHeight = UIScreen.main.bounds.height
+        return min(max(screenHeight * 0.60, 520), 575)
+    }
+
+    private var currentSheetHeight: CGFloat {
+        if isEditingKeyboard || activeResults.isEmpty {
+            return keyboardSheetHeight
+        }
+        return browsingSheetHeight
+    }
+
+    private var needsPreFocusShrink: Bool {
+        !isEditingKeyboard && !activeResults.isEmpty
+    }
+
+    private func focusFieldSafely(_ field: RouteSearchField, forceShrinkDelay: Bool = false) {
+        let wasExpanded = forceShrinkDelay || (!isEditingKeyboard && !activeResults.isEmpty)
+        lastFocusedField = field
+        isEditingKeyboard = true
+        let requestID = UUID()
+        pendingFocusRequestID = requestID
+        if wasExpanded {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.26) {
+                guard pendingFocusRequestID == requestID, isEditingKeyboard else { return }
+                focusedField = field
+            }
+        } else {
+            focusedField = field
+        }
     }
 
     private func routeField(
@@ -2780,31 +2829,40 @@ private struct RouteSearchSheet: View {
         showsCurrentLocationButton: Bool = false,
         showsBookmarkButton: Bool = false
     ) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 8) {
             Text(title)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
 
             HStack(spacing: 10) {
-                Image(systemName: icon)
-                    .foregroundStyle(tint)
+                HStack(spacing: 10) {
+                    Image(systemName: icon)
+                        .foregroundStyle(tint)
 
-                TextField(title, text: text)
-                    .textInputAutocapitalization(.words)
-                    .autocorrectionDisabled()
-                    .focused($focusedField, equals: field)
-                    .submitLabel(field == .start ? .next : .done)
-                    .onChange(of: text.wrappedValue) { _, newValue in
-                        errorMessage = nil
-                        update(query: newValue, for: field)
-                    }
-                    .onSubmit {
-                        if field == .start {
-                            focusedField = .end
-                        } else {
-                            focusedField = nil
+                    TextField(title, text: text)
+                        .textInputAutocapitalization(.words)
+                        .autocorrectionDisabled()
+                        .focused($focusedField, equals: field)
+                        .submitLabel(field == .start ? .next : .done)
+                        .allowsHitTesting(!needsPreFocusShrink)
+                        .onChange(of: text.wrappedValue) { _, newValue in
+                            errorMessage = nil
+                            update(query: newValue, for: field)
                         }
+                        .onSubmit {
+                            if field == .start {
+                                focusedField = .end
+                            } else {
+                                focusedField = nil
+                            }
+                        }
+                }
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    if needsPreFocusShrink {
+                        focusFieldSafely(field)
                     }
+                }
 
                 if showsCurrentLocationButton {
                     Button {
@@ -2822,6 +2880,8 @@ private struct RouteSearchSheet: View {
 
                 if showsBookmarkButton {
                     Button {
+                        pendingFocusRequestID = UUID()
+                        isEditingKeyboard = false
                         focusedField = nil
                         showBookmarkPicker = true
                     } label: {
@@ -2836,7 +2896,7 @@ private struct RouteSearchSheet: View {
                 }
             }
             .padding(.horizontal, 2)
-            .padding(.vertical, 2)
+            .padding(.vertical, 4)
 
             let resolvingThisField = (field == .start ? isResolvingStartAddress : isResolvingEndAddress)
             if let selection {
@@ -2863,12 +2923,13 @@ private struct RouteSearchSheet: View {
             errorMessage = "暂时无法获取当前定位，请检查定位权限。"
             return
         }
+        let wasExpanded = !isEditingKeyboard && !activeResults.isEmpty
         startQuery = "当前位置"
         startSelection = RouteSearchSelection(title: "当前位置", coordinate: location, address: nil)
         startCompleter.results = []
         errorMessage = nil
         resolveAddress(for: location, field: .start)
-        focusedField = .end
+        focusFieldSafely(.end, forceShrinkDelay: wasExpanded)
     }
 
     private func applyBookmarkAsEnd(_ bookmark: LocationBookmark) {
@@ -3025,20 +3086,106 @@ private struct RouteSearchSheet: View {
 
                 switch field {
                 case .start:
+                    let wasExpanded = !isEditingKeyboard && !activeResults.isEmpty
                     isResolvingStartAddress = false
                     startSelection = selection
                     startQuery = title
                     startCompleter.results = []
-                    focusedField = .end
+                    focusFieldSafely(.end, forceShrinkDelay: wasExpanded)
                 case .end:
                     isResolvingEndAddress = false
                     endSelection = selection
                     endQuery = title
                     endCompleter.results = []
+                    isEditingKeyboard = false
                     focusedField = nil
                 }
             }
         }
+    }
+}
+
+/// 绑定原生 UISheetPresentationController 的单一稳定自定义 Detent，
+/// 高度变化时走系统 `animateChanges { invalidateDetents() }` 弹簧过渡，不重建 detent 也不闪跳。
+private struct RouteSheetDetentBinder: UIViewControllerRepresentable {
+    let height: CGFloat
+
+    func makeUIViewController(context: Context) -> RouteSheetDetentHostController {
+        RouteSheetDetentHostController(initialHeight: height)
+    }
+
+    func updateUIViewController(_ uiViewController: RouteSheetDetentHostController, context: Context) {
+        uiViewController.applyHeight(height)
+    }
+}
+
+private final class RouteSheetDetentHostController: UIViewController {
+    private final class HeightBox {
+        var height: CGFloat
+        init(_ height: CGFloat) { self.height = height }
+    }
+
+    private let heightBox: HeightBox
+    private let detentID = UISheetPresentationController.Detent.Identifier("stikdebug.routeSearch")
+
+    init(initialHeight: CGFloat) {
+        self.heightBox = HeightBox(initialHeight)
+        super.init(nibName: nil, bundle: nil)
+        view.backgroundColor = .clear
+        view.isUserInteractionEnabled = false
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func didMove(toParent parent: UIViewController?) {
+        super.didMove(toParent: parent)
+        installDetentIfNeeded()
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        installDetentIfNeeded()
+    }
+
+    func applyHeight(_ newHeight: CGFloat) {
+        let changed = abs(heightBox.height - newHeight) > 0.5
+        heightBox.height = newHeight
+        guard let sheet = findSheetPresentationController() else { return }
+        if sheet.detents.count != 1 || sheet.detents.first?.identifier != detentID {
+            installDetentIfNeeded()
+        } else if changed {
+            sheet.animateChanges {
+                sheet.invalidateDetents()
+            }
+        }
+    }
+
+    private func installDetentIfNeeded() {
+        guard let sheet = findSheetPresentationController() else { return }
+        sheet.prefersGrabberVisible = true
+        let alreadyInstalled = sheet.detents.count == 1 && sheet.detents.first?.identifier == detentID
+        if !alreadyInstalled {
+            let box = heightBox
+            let detent = UISheetPresentationController.Detent.custom(identifier: detentID) { _ in
+                box.height
+            }
+            sheet.detents = [detent]
+            sheet.selectedDetentIdentifier = detentID
+        }
+    }
+
+    private func findSheetPresentationController() -> UISheetPresentationController? {
+        var current: UIViewController? = self
+        while let vc = current {
+            if let sheet = vc.sheetPresentationController {
+                return sheet
+            }
+            current = vc.parent
+        }
+        return nil
     }
 }
 
