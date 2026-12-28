@@ -2660,7 +2660,7 @@ private struct RouteSearchSheet: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 4)
-                .padding(.bottom, 8)
+                .padding(.bottom, 5)
 
                 Divider()
                     .opacity(activeResults.isEmpty ? 0 : 0.45)
@@ -2693,7 +2693,7 @@ private struct RouteSearchSheet: View {
                                                 .frame(maxWidth: .infinity, alignment: .leading)
                                         }
                                     }
-                                    .padding(.vertical, 10)
+                                    .padding(.vertical, 7)
                                     .padding(.horizontal, 16)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .contentShape(Rectangle())
@@ -2706,7 +2706,7 @@ private struct RouteSearchSheet: View {
                                 }
                             }
                         }
-                        .padding(.vertical, 4)
+                        .padding(.vertical, 2)
                     } else {
                         Text("搜索起点和终点来生成路线。")
                             .font(.footnote)
@@ -2764,10 +2764,10 @@ private struct RouteSearchSheet: View {
         }
     }
 
-    /// 恒定折中液态玻璃高度（约 400~412pt）：弹键盘时落在顶部搜索栏与「就绪」胶囊下方，收键盘时常驻约 4 行结果
+    /// 恒定折中液态玻璃高度（约 368~378pt）：弹键盘时完整露出顶部搜索栏与「就绪」检测胶囊，紧凑行距下收键盘仍保持 4 条结果显示
     private var fixedSheetHeight: CGFloat {
         let screenHeight = UIScreen.main.bounds.height
-        return min(max(screenHeight * 0.43, 370), 412)
+        return min(max(screenHeight * 0.395, 345), 378)
     }
 
     private func routeField(
