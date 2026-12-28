@@ -2593,8 +2593,9 @@ private struct RouteSearchSheet: View {
     @FocusState private var focusedField: RouteSearchField?
     @State private var lastFocusedField: RouteSearchField = .start
     @State private var keyboardHeight: CGFloat = 0
+    @State private var isEditingKeyboard = true
     @State private var showBookmarkPicker = false
-    @State private var selectedDetent: PresentationDetent = .height(300)
+    @State private var selectedDetent: PresentationDetent = .height(350)
 
     init(
         initialStart: RouteSearchSelection?,
@@ -2740,7 +2741,7 @@ private struct RouteSearchSheet: View {
                 }
             }
         }
-        // 双液态玻璃高度档位（绝不包含 .large）：收起键盘时宽敞浏览搜索结果，点击输入框时先缩回防撞顶
+        // 单一当前态液态玻璃档位：键盘态绝不把 600pt 放进 detents 集合，彻底禁止 UIKit 弹键盘时自动升格撞顶
         .presentationDetents(availableDetents, selection: $selectedDetent)
         .presentationDragIndicator(.visible)
         .sheet(isPresented: $showBookmarkPicker) {
@@ -2749,23 +2750,27 @@ private struct RouteSearchSheet: View {
         .onChange(of: focusedField) { _, newValue in
             if let newValue {
                 lastFocusedField = newValue
+                isEditingKeyboard = true
                 selectedDetent = keyboardDetent
             } else {
+                isEditingKeyboard = false
                 selectedDetent = activeResults.isEmpty ? compactIdleDetent : expandedResultsDetent
             }
         }
         .onChange(of: activeResults.isEmpty) { _, isEmpty in
-            guard focusedField == nil else { return }
+            guard !isEditingKeyboard && focusedField == nil else { return }
             selectedDetent = isEmpty ? compactIdleDetent : expandedResultsDetent
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { notification in
             if let frame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect {
                 keyboardHeight = frame.height
             }
+            isEditingKeyboard = true
             selectedDetent = keyboardDetent
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
             keyboardHeight = 0
+            isEditingKeyboard = false
             // 交互式下拉收键盘时 focusedField 可能滞后，收到隐藏通知直接同步退出焦点并保持有结果高档位
             if focusedField != nil {
                 focusedField = nil
@@ -2780,12 +2785,15 @@ private struct RouteSearchSheet: View {
                 resolveAddress(for: end.coordinate, field: .end)
             }
             if startSelection == nil {
+                isEditingKeyboard = true
                 selectedDetent = keyboardDetent
                 focusedField = .start
             } else if endSelection == nil {
+                isEditingKeyboard = true
                 selectedDetent = keyboardDetent
                 focusedField = .end
             } else {
+                isEditingKeyboard = false
                 selectedDetent = compactIdleDetent
             }
         }
@@ -2809,28 +2817,32 @@ private struct RouteSearchSheet: View {
     }
 
     private var needsPreFocusShrink: Bool {
-        focusedField == nil && selectedDetent == expandedResultsDetent
+        !isEditingKeyboard && focusedField == nil
     }
 
     private func focusFieldSafely(_ field: RouteSearchField) {
         lastFocusedField = field
-        if needsPreFocusShrink {
-            // 先把高档位弹窗缩回键盘安全高度，待落位后再让输入框获焦弹键盘，彻底杜绝起点/终点撞顶转实心
-            selectedDetent = keyboardDetent
+        let wasExpanded = !activeResults.isEmpty && !isEditingKeyboard
+        isEditingKeyboard = true
+        selectedDetent = keyboardDetent
+        if wasExpanded {
+            // 先把 detents 集合收敛为唯一 350pt 并等落位，再弹键盘，UIKit 无高档位可升、绝不撞顶
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
                 focusedField = field
             }
         } else {
-            selectedDetent = keyboardDetent
             focusedField = field
         }
     }
 
     private var availableDetents: Set<PresentationDetent> {
-        if activeResults.isEmpty {
-            return [compactIdleDetent, keyboardDetent]
+        if isEditingKeyboard || focusedField != nil {
+            return [keyboardDetent]
         }
-        return [keyboardDetent, expandedResultsDetent]
+        if activeResults.isEmpty {
+            return [compactIdleDetent]
+        }
+        return [expandedResultsDetent]
     }
 
     private func routeField(
@@ -2852,32 +2864,34 @@ private struct RouteSearchSheet: View {
                 Image(systemName: icon)
                     .foregroundStyle(tint)
 
-                TextField(title, text: text)
-                    .textInputAutocapitalization(.words)
-                    .autocorrectionDisabled()
-                    .focused($focusedField, equals: field)
-                    .submitLabel(field == .start ? .next : .done)
-                    .overlay {
-                        // 仅在“收起键盘且弹窗停在高档位”时拦截二次点击：先缩高度再弹键盘，避免撞顶变实心底
-                        if needsPreFocusShrink {
-                            Color.clear
-                                .contentShape(Rectangle())
-                                .onTapGesture {
-                                    focusFieldSafely(field)
-                                }
+                ZStack {
+                    TextField(title, text: text)
+                        .textInputAutocapitalization(.words)
+                        .autocorrectionDisabled()
+                        .focused($focusedField, equals: field)
+                        .submitLabel(field == .start ? .next : .done)
+                        .allowsHitTesting(!needsPreFocusShrink)
+                        .onChange(of: text.wrappedValue) { _, newValue in
+                            errorMessage = nil
+                            update(query: newValue, for: field)
                         }
-                    }
-                    .onChange(of: text.wrappedValue) { _, newValue in
-                        errorMessage = nil
-                        update(query: newValue, for: field)
-                    }
-                    .onSubmit {
-                        if field == .start {
-                            focusedField = .end
-                        } else {
-                            focusedField = nil
+                        .onSubmit {
+                            if field == .start {
+                                focusedField = .end
+                            } else {
+                                focusedField = nil
+                            }
                         }
+
+                    // 非编辑态禁用 TextField 自身命中，由兄弟透明层 100% 接管点击：先移除 600pt 档位再弹键盘
+                    if needsPreFocusShrink {
+                        Color.clear
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                focusFieldSafely(field)
+                            }
                     }
+                }
 
                 if showsCurrentLocationButton {
                     Button {
