@@ -2686,17 +2686,10 @@ private struct RouteSearchSheet: View {
         }
     }
 
-    /// 固定液态玻璃弹窗高度：与键盘弹出时的最高安全液态玻璃位置对齐，无论弹/收键盘、输入或点选结果均纹丝不动
+    /// 固定液态玻璃弹窗高度：占屏幕约 70%（上限 670pt），顶部留出约 30% 地图与搜索/状态栏视野，无论弹/收键盘全程不跳动
     private var fixedSheetHeight: CGFloat {
         let screenHeight = UIScreen.main.bounds.height
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        let activeScene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
-        let keyWindow = activeScene?.windows.first(where: \.isKeyWindow) ?? activeScene?.windows.first
-        let topInset = keyWindow?.safeAreaInsets.top ?? 59
-        // 顶部留出状态栏 + 搜索框与上方地图视野，底部留 8pt 悬浮圆角边距，永不撞顶转实心
-        let topGap = topInset + 72
-        let bottomMargin: CGFloat = 8
-        return max(screenHeight - topGap - bottomMargin, 480)
+        return min(max(screenHeight * 0.70, 595), 670)
     }
 
     private var sheetCard: some View {
@@ -2706,8 +2699,8 @@ private struct RouteSearchSheet: View {
                 Capsule()
                     .fill(Color.secondary.opacity(0.45))
                     .frame(width: 36, height: 5)
-                    .padding(.top, 9)
-                    .padding(.bottom, 4)
+                    .padding(.top, 7)
+                    .padding(.bottom, 2)
 
                 ZStack {
                     Text("模拟导航")
@@ -2736,13 +2729,13 @@ private struct RouteSearchSheet: View {
                     }
                 }
                 .padding(.horizontal, 18)
-                .frame(height: 44)
+                .frame(height: 40)
             }
             .contentShape(Rectangle())
             .gesture(dismissDragGesture)
 
             // 上方固定输入区：起点与终点始终固定，不随下方搜索结果一起滑动
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 8) {
                 routeField(
                     title: "起点",
                     icon: "circle.fill",
@@ -2770,8 +2763,8 @@ private struct RouteSearchSheet: View {
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.top, 4)
-            .padding(.bottom, 8)
+            .padding(.top, 2)
+            .padding(.bottom, 6)
 
             Divider()
                 .opacity(activeResults.isEmpty ? 0 : 0.45)
@@ -2869,7 +2862,7 @@ private struct RouteSearchSheet: View {
         showsCurrentLocationButton: Bool = false,
         showsBookmarkButton: Bool = false
     ) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 3) {
             Text(title)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
@@ -2925,7 +2918,7 @@ private struct RouteSearchSheet: View {
                 }
             }
             .padding(.horizontal, 2)
-            .padding(.vertical, 3)
+            .padding(.vertical, 2)
 
             let resolvingThisField = (field == .start ? isResolvingStartAddress : isResolvingEndAddress)
             if let selection {
