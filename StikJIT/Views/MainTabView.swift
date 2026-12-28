@@ -73,13 +73,18 @@ struct MainTabView: View {
                 activeTab = newValue
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("ShowPairingFilePicker"))) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: .showPairingFilePicker)) { _ in
             guard selection != Self.settingsTag else { return }
-            // SettingsView may not exist yet (lazy TabView); switch to it and
-            // re-post once it is on screen so its picker can react.
             selection = Self.settingsTag
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                NotificationCenter.default.post(name: NSNotification.Name("ShowPairingFilePicker"), object: nil)
+                NotificationCenter.default.post(name: .showPairingFilePicker, object: nil)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .showOnDevicePairing)) { _ in
+            guard selection != Self.settingsTag else { return }
+            selection = Self.settingsTag
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                NotificationCenter.default.post(name: .showOnDevicePairing, object: nil)
             }
         }
     }

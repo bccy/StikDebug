@@ -4,6 +4,7 @@
 //
 
 import CoreLocation
+import UIKit
 
 final class BackgroundLocationManager: NSObject, CLLocationManagerDelegate {
     static let shared = BackgroundLocationManager()
@@ -11,6 +12,8 @@ final class BackgroundLocationManager: NSObject, CLLocationManagerDelegate {
     private let locationManager = CLLocationManager()
     private var isRunning = false
     private var activityCount = 0
+    private var isRequestingAuthorization = false
+    private var isInBackground = UIApplication.shared.applicationState == .background
 
     private override init() {
         super.init()
@@ -19,53 +22,126 @@ final class BackgroundLocationManager: NSObject, CLLocationManagerDelegate {
         locationManager.distanceFilter = CLLocationDistanceMax
         locationManager.allowsBackgroundLocationUpdates = true
         locationManager.pausesLocationUpdatesAutomatically = false
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(didEnterBackground(_:)),
+            name: UIApplication.didEnterBackgroundNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(willEnterForeground(_:)),
+            name: UIApplication.willEnterForegroundNotification,
+            object: nil
+        )
     }
 
-    func start() {
-        isRunning = true
+    func configurationDidChange() {
+        refreshRunningState()
+    }
+
+    func requestStart() {
+        activityCount += 1
+        refreshRunningState()
+    }
+
+    func requestStop() {
+        activityCount = max(activityCount - 1, 0)
+        refreshRunningState()
+    }
+
+    func requestAuthorizationIfNeeded() {
+        switch locationManager.authorizationStatus {
+        case .authorizedAlways:
+            return
+        case .authorizedWhenInUse, .notDetermined:
+            guard !isRequestingAuthorization else { return }
+            isRequestingAuthorization = true
+            locationManager.requestAlwaysAuthorization()
+        case .denied, .restricted:
+            restoreAudioFallback()
+        @unknown default:
+            restoreAudioFallback()
+        }
+    }
+
+    private func refreshRunningState() {
+        let shouldRun = isInBackground && activityCount > 0 && KeepAliveMethod.current == .backgroundLocation
+        guard shouldRun != isRunning else { return }
+
+        isRunning = shouldRun
+        guard shouldRun else {
+            locationManager.stopUpdatingLocation()
+            return
+        }
+
         switch locationManager.authorizationStatus {
         case .authorizedAlways:
             locationManager.startUpdatingLocation()
         case .authorizedWhenInUse:
             locationManager.requestAlwaysAuthorization()
         case .notDetermined:
-            locationManager.requestAlwaysAuthorization()
-        default:
-            break
+            requestAuthorizationIfNeeded()
+        case .denied, .restricted:
+            restoreAudioFallback()
+        @unknown default:
+            restoreAudioFallback()
         }
     }
 
-    func stop() {
-        isRunning = false
-        locationManager.stopUpdatingLocation()
+    @objc private func didEnterBackground(_ notification: Notification) {
+        isInBackground = true
+        refreshRunningState()
     }
 
-    func requestStart() {
-        activityCount += 1
-        if activityCount == 1, UserDefaults.standard.bool(forKey: "keepAliveLocation") {
-            start()
-        }
-    }
-
-    func requestStop() {
-        activityCount = max(activityCount - 1, 0)
-        if activityCount == 0 {
-            stop()
-        }
+    @objc private func willEnterForeground(_ notification: Notification) {
+        isInBackground = false
+        refreshRunningState()
     }
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
-        guard isRunning else { return }
         switch manager.authorizationStatus {
         case .authorizedAlways, .authorizedWhenInUse:
-            manager.startUpdatingLocation()
-        default:
-            break
+            isRequestingAuthorization = false
+            if isRunning {
+                manager.startUpdatingLocation()
+            }
+        case .denied, .restricted:
+            if isRunning || isRequestingAuthorization {
+                isRequestingAuthorization = false
+                restoreAudioFallback()
+            }
+        case .notDetermined:
+            return
+        @unknown default:
+            if isRunning || isRequestingAuthorization {
+                isRequestingAuthorization = false
+                restoreAudioFallback()
+            }
+        }
+    }
+
+    private func restoreAudioFallback() {
+        guard KeepAliveMethod.current == .backgroundLocation else { return }
+        KeepAliveMethod.select(.silentAudio)
+
+        showAlert(
+            title: "未授予定位权限",
+            message: "后台定位权限被拒绝，已自动回退为「静音音频」保活。如需使用后台定位保活，请前往系统设置开启「始终」定位权限。",
+            showOk: false,
+            showTryAgain: true,
+            primaryButtonText: "前往设置"
+        ) { openSettings in
+            guard openSettings,
+                  let settingsURL = URL(string: UIApplication.openSettingsURLString) else {
+                return
+            }
+            UIApplication.shared.open(settingsURL)
         }
     }
 
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
-        // Location fixes may fail (e.g. no GPS indoors) — that's fine.
-        // The manager just needs to be running, not actually fix a location.
+        // 室内无 GPS 定位信号属于正常情况，仅需保持管理器活动即可。
     }
 }

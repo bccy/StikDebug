@@ -9,10 +9,33 @@
 		<string>zh-Hans</string>
 		<string>en</string>
 	</array>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>com.stik.stikdebug.return</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>stikdebug</string>
+			</array>
+		</dict>
+	</array>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>StikDebug 需要访问本地网络以发现远程配对端口并在本机免电脑生成配对文件。</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_remotepairing._tcp</string>
+		<string>_remotepairing-pairable-host._tcp</string>
+		<string>_stikpairprobe._tcp</string>
+	</array>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>StikDebug 需要访问当前位置，以便在地图上快速回到您的实际位置。</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
 	<string>StikDebug 需要在位置模拟期间保持后台运行。</string>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>

@@ -8,6 +8,11 @@
 
 /* Begin PBXBuildFile section */
 		DCA6B0012E0A2001007C91A8 /* PacketTunnel.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = DCA6B0022E0A2001007C91A8 /* PacketTunnel.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		DCA6C0012E0A2001007C91A8 /* KeepAliveWidget.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = DCA6C0022E0A2001007C91A8 /* KeepAliveWidget.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		DCA6C0132E0A2001007C91A8 /* KeepAliveActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCA6C0112E0A2001007C91A8 /* KeepAliveActivityAttributes.swift */; };
+		DCA6C0142E0A2001007C91A8 /* KeepAliveControlIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCA6C0122E0A2001007C91A8 /* KeepAliveControlIntent.swift */; };
+		DCA6C0152E0A2001007C91A8 /* KeepAliveActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCA6C0112E0A2001007C91A8 /* KeepAliveActivityAttributes.swift */; };
+		DCA6C0162E0A2001007C91A8 /* KeepAliveControlIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCA6C0122E0A2001007C91A8 /* KeepAliveControlIntent.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -32,6 +37,13 @@
 			remoteGlobalIDString = DCA6B00A2E0A2001007C91A8;
 			remoteInfo = PacketTunnel;
 		};
+		DCA6C0032E0A2001007C91A8 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = DC6F1D2F2D94EADD0071B2B6 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = DCA6C00A2E0A2001007C91A8;
+			remoteInfo = KeepAliveWidget;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -42,6 +54,7 @@
 			dstSubfolderSpec = 13;
 			files = (
 				DCA6B0012E0A2001007C91A8 /* PacketTunnel.appex in Embed Foundation Extensions */,
+				DCA6C0012E0A2001007C91A8 /* KeepAliveWidget.appex in Embed Foundation Extensions */,
 			);
 			name = "Embed Foundation Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -55,6 +68,9 @@
 		DC6F1D482D94EADF0071B2B6 /* StikDebugTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = StikDebugTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		DC6F1D522D94EADF0071B2B6 /* StikDebugUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = StikDebugUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		DCA6B0022E0A2001007C91A8 /* PacketTunnel.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = PacketTunnel.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		DCA6C0022E0A2001007C91A8 /* KeepAliveWidget.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = KeepAliveWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		DCA6C0112E0A2001007C91A8 /* KeepAliveActivityAttributes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeepAliveActivityAttributes.swift; sourceTree = "<group>"; };
+		DCA6C0122E0A2001007C91A8 /* KeepAliveControlIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeepAliveControlIntent.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -72,6 +88,13 @@
 				PacketTunnel.entitlements,
 			);
 			target = DCA6B00A2E0A2001007C91A8 /* PacketTunnel */;
+		};
+		DCA6C0042E0A2001007C91A8 /* Exceptions for "KeepAliveWidget" folder in "KeepAliveWidget" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = DCA6C00A2E0A2001007C91A8 /* KeepAliveWidget */;
 		};
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
@@ -100,6 +123,14 @@
 				DCA6B0042E0A2001007C91A8 /* Exceptions for "PacketTunnel" folder in "PacketTunnel" target */,
 			);
 			path = PacketTunnel;
+			sourceTree = "<group>";
+		};
+		DCA6C0052E0A2001007C91A8 /* KeepAliveWidget */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				DCA6C0042E0A2001007C91A8 /* Exceptions for "KeepAliveWidget" folder in "KeepAliveWidget" target */,
+			);
+			path = KeepAliveWidget;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -133,6 +164,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		DCA6C0062E0A2001007C91A8 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -141,11 +179,22 @@
 			children = (
 				DC6F1D392D94EADD0071B2B6 /* StikJIT */,
 				DCA6B0052E0A2001007C91A8 /* PacketTunnel */,
+				DCA6C0052E0A2001007C91A8 /* KeepAliveWidget */,
+				DCA6C0102E0A2001007C91A8 /* Shared */,
 				DC6F1D4B2D94EADF0071B2B6 /* StikJITTests */,
 				DC6F1D552D94EADF0071B2B6 /* StikJITUITests */,
 				DC6F1D752D94EB620071B2B6 /* Frameworks */,
 				DC6F1D382D94EADD0071B2B6 /* Products */,
 			);
+			sourceTree = "<group>";
+		};
+		DCA6C0102E0A2001007C91A8 /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				DCA6C0112E0A2001007C91A8 /* KeepAliveActivityAttributes.swift */,
+				DCA6C0122E0A2001007C91A8 /* KeepAliveControlIntent.swift */,
+			);
+			path = Shared;
 			sourceTree = "<group>";
 		};
 		DC6F1D382D94EADD0071B2B6 /* Products */ = {
@@ -155,6 +204,7 @@
 				DC6F1D482D94EADF0071B2B6 /* StikDebugTests.xctest */,
 				DC6F1D522D94EADF0071B2B6 /* StikDebugUITests.xctest */,
 				DCA6B0022E0A2001007C91A8 /* PacketTunnel.appex */,
+				DCA6C0022E0A2001007C91A8 /* KeepAliveWidget.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -184,6 +234,7 @@
 			);
 			dependencies = (
 				DCA6B00D2E0A2001007C91A8 /* PBXTargetDependency */,
+				DCA6C00D2E0A2001007C91A8 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				DC6F1D392D94EADD0071B2B6 /* StikJIT */,
@@ -215,6 +266,28 @@
 			);
 			productName = PacketTunnel;
 			productReference = DCA6B0022E0A2001007C91A8 /* PacketTunnel.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		DCA6C00A2E0A2001007C91A8 /* KeepAliveWidget */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = DCA6C00C2E0A2001007C91A8 /* Build configuration list for PBXNativeTarget "KeepAliveWidget" */;
+			buildPhases = (
+				DCA6C0072E0A2001007C91A8 /* Sources */,
+				DCA6C0062E0A2001007C91A8 /* Frameworks */,
+				DCA6C0082E0A2001007C91A8 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				DCA6C0052E0A2001007C91A8 /* KeepAliveWidget */,
+			);
+			name = KeepAliveWidget;
+			packageProductDependencies = (
+			);
+			productName = KeepAliveWidget;
+			productReference = DCA6C0022E0A2001007C91A8 /* KeepAliveWidget.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
 		DC6F1D472D94EADF0071B2B6 /* StikDebugTests */ = {
@@ -280,6 +353,9 @@
 				DCA6B00A2E0A2001007C91A8 = {
 					CreatedOnToolsVersion = 16.2;
 				};
+				DCA6C00A2E0A2001007C91A8 = {
+					CreatedOnToolsVersion = 16.2;
+				};
 					DC6F1D472D94EADF0071B2B6 = {
 						CreatedOnToolsVersion = 16.2;
 						TestTargetID = DC6F1D362D94EADD0071B2B6;
@@ -311,6 +387,7 @@
 			targets = (
 				DC6F1D362D94EADD0071B2B6 /* StikDebug */,
 				DCA6B00A2E0A2001007C91A8 /* PacketTunnel */,
+				DCA6C00A2E0A2001007C91A8 /* KeepAliveWidget */,
 				DC6F1D472D94EADF0071B2B6 /* StikDebugTests */,
 				DC6F1D512D94EADF0071B2B6 /* StikDebugUITests */,
 			);
@@ -346,6 +423,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		DCA6C0082E0A2001007C91A8 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -353,6 +437,8 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				DCA6C0132E0A2001007C91A8 /* KeepAliveActivityAttributes.swift in Sources */,
+				DCA6C0142E0A2001007C91A8 /* KeepAliveControlIntent.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -377,6 +463,15 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		DCA6C0072E0A2001007C91A8 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				DCA6C0152E0A2001007C91A8 /* KeepAliveActivityAttributes.swift in Sources */,
+				DCA6C0162E0A2001007C91A8 /* KeepAliveControlIntent.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -394,6 +489,11 @@
 			isa = PBXTargetDependency;
 			target = DCA6B00A2E0A2001007C91A8 /* PacketTunnel */;
 			targetProxy = DCA6B0032E0A2001007C91A8 /* PBXContainerItemProxy */;
+		};
+		DCA6C00D2E0A2001007C91A8 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = DCA6C00A2E0A2001007C91A8 /* KeepAliveWidget */;
+			targetProxy = DCA6C0032E0A2001007C91A8 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -535,9 +635,9 @@
 				INFOPLIST_FILE = StikJIT/Info.plist;
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES;
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "StikDebug needs access to devices on your local network so it can connect to the targets you add to the Device Library.";
-				INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription = "StikDebug uses location to stay running in the background and maintain your JIT connection.";
-				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "StikDebug uses location to stay running in the background and maintain your JIT connection.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "StikDebug 需要访问本地网络以发现远程配对端口并在本机免电脑生成配对文件。";
+				INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription = "StikDebug 需要在位置模拟期间保持后台运行。";
+				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "StikDebug 需要访问当前位置，以便在地图上快速回到您的实际位置。";
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]" = YES;
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphonesimulator*]" = YES;
 				"INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphoneos*]" = YES;
@@ -597,9 +697,9 @@
 				INFOPLIST_FILE = StikJIT/Info.plist;
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES;
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "StikDebug needs access to devices on your local network so it can connect to the targets you add to the Device Library.";
-				INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription = "StikDebug uses location to stay running in the background and maintain your JIT connection.";
-				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "StikDebug uses location to stay running in the background and maintain your JIT connection.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "StikDebug 需要访问本地网络以发现远程配对端口并在本机免电脑生成配对文件。";
+				INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription = "StikDebug 需要在位置模拟期间保持后台运行。";
+				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "StikDebug 需要访问当前位置，以便在地图上快速回到您的实际位置。";
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]" = YES;
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphonesimulator*]" = YES;
 				"INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphoneos*]" = YES;
@@ -774,6 +874,69 @@
 			};
 			name = Release;
 		};
+		DCA6C00E2E0A2001007C91A8 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_IDENTITY = "Apple Development";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = KeepAliveWidget/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = KeepAliveWidget;
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.4;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.stik.stikdebug.KeepAliveWidget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = auto;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG KEEP_ALIVE_WIDGET $(inherited)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		DCA6C00F2E0A2001007C91A8 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_IDENTITY = "Apple Development";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = KeepAliveWidget/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = KeepAliveWidget;
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.4;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.stik.stikdebug.KeepAliveWidget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = auto;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "KEEP_ALIVE_WIDGET $(inherited)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -818,6 +981,15 @@
 			buildConfigurations = (
 				DCA6B00E2E0A2001007C91A8 /* Debug */,
 				DCA6B00F2E0A2001007C91A8 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		DCA6C00C2E0A2001007C91A8 /* Build configuration list for PBXNativeTarget "KeepAliveWidget" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				DCA6C00E2E0A2001007C91A8 /* Debug */,
+				DCA6C00F2E0A2001007C91A8 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

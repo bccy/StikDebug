@@ -4,6 +4,7 @@
 //
 
 import AVFoundation
+import UIKit
 
 final class BackgroundAudioManager {
     static let shared = BackgroundAudioManager()
@@ -11,11 +12,23 @@ final class BackgroundAudioManager {
     private var engine = AVAudioEngine()
     private var player = AVAudioPlayerNode()
     private var isRunning = false
-    private var persistentEnabled = false
     private var activityCount = 0
     private var healthCheckTimer: Timer?
+    private var isInBackground = UIApplication.shared.applicationState == .background
 
     private init() {
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(didEnterBackground(_:)),
+            name: UIApplication.didEnterBackgroundNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(willEnterForeground(_:)),
+            name: UIApplication.willEnterForegroundNotification,
+            object: nil
+        )
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(handleInterruption),
@@ -30,13 +43,7 @@ final class BackgroundAudioManager {
         )
     }
 
-    func start() {
-        persistentEnabled = true
-        refreshRunningState()
-    }
-
-    func stop() {
-        persistentEnabled = false
+    func configurationDidChange() {
         refreshRunningState()
     }
 
@@ -51,7 +58,8 @@ final class BackgroundAudioManager {
     }
 
     private func refreshRunningState() {
-        let shouldRun = persistentEnabled || (activityCount > 0 && UserDefaults.standard.bool(forKey: "keepAliveAudio"))
+        let method = KeepAliveMethod.current
+        let shouldRun = isInBackground && activityCount > 0 && (method == .silentAudio || method == .liveActivities)
         guard shouldRun != isRunning else {
             if shouldRun {
                 recoverIfNeeded()
@@ -70,6 +78,16 @@ final class BackgroundAudioManager {
             engine.stop()
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         }
+    }
+
+    @objc private func didEnterBackground(_ notification: Notification) {
+        isInBackground = true
+        refreshRunningState()
+    }
+
+    @objc private func willEnterForeground(_ notification: Notification) {
+        isInBackground = false
+        refreshRunningState()
     }
 
     private func startEngine() {
@@ -100,12 +118,9 @@ final class BackgroundAudioManager {
         let frameCount = AVAudioFrameCount(format.sampleRate)
         guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount) else { return }
         buffer.frameLength = frameCount
-        // PCM buffer is zero-initialized — pure silence
         player.scheduleBuffer(buffer, at: nil, options: .loops)
     }
 
-    // Runs every 2 seconds to reclaim the session if continuous game audio
-    // holds it and the interruption-ended notification never fires.
     private func startHealthCheck() {
         let timer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
             self?.recoverIfNeeded()
@@ -123,7 +138,7 @@ final class BackgroundAudioManager {
             }
             player.play()
         } catch {
-            // Session still held by the game — will retry next tick
+            // 等待下次健康检查恢复
         }
     }
 
@@ -133,7 +148,6 @@ final class BackgroundAudioManager {
               type == .ended,
               isRunning else { return }
 
-        // Best-effort immediate resume; health check will cover failures.
         try? AVAudioSession.sharedInstance().setActive(true)
         if !engine.isRunning { try? engine.start() }
         player.play()

@@ -223,7 +223,7 @@ final class BuiltInVPNManager: ObservableObject {
 
     /// 通过本机临时 TCP 监听 + 随机令牌验证 targetIP 是否确实回环到本机。
     /// 相比单纯 TCP connect，可避免普通代理 TUN 假握手造成误判。
-    private nonisolated static func probeLoopbackReachability(targetIP: String, timeout: TimeInterval) -> Bool {
+    nonisolated static func probeLoopbackReachability(targetIP: String, timeout: TimeInterval) -> Bool {
         let listenerFd = Darwin.socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
         guard listenerFd >= 0 else { return false }
         defer { Darwin.close(listenerFd) }

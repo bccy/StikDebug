@@ -12,23 +12,35 @@ import NetworkExtension
 struct SettingsView: View {
     @Environment(\.colorScheme) private var colorScheme
 
-    @AppStorage("keepAliveAudio") private var keepAliveAudio = true
-    @AppStorage("keepAliveLocation") private var keepAliveLocation = true
+    @AppStorage(KeepAliveMethod.storageKey) private var keepAliveMethodRaw = KeepAliveMethod.defaultMethod.rawValue
+    @AppStorage(DeviceConnectionContext.remotePairingPortKey) private var remotePairingPort = ""
 
     @StateObject private var builtInVPN = BuiltInVPNManager.shared
+    @StateObject private var mountingProgress = MountingProgress.shared
+    @StateObject private var pairingService = OnDevicePairingService.shared
+
     @State private var isShowingPairingFilePicker = false
+    @State private var showOnDevicePairing = false
     @State private var showPairingFileMessage = false
+    @State private var showDeletePairingConfirm = false
     @State private var isImportingFile = false
     @State private var importProgress: Float = 0.0
     @State private var isCheckingLoopback = false
     @State private var isConnectingVPN = false
+    @State private var showAdvancedConnection = false
+    @State private var pairingRefreshToken = UUID()
 
     private var appVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
     }
 
     private var hasPairingFile: Bool {
-        FileManager.default.fileExists(atPath: PairingFileStore.prepareURL().path)
+        _ = pairingRefreshToken
+        return FileManager.default.fileExists(atPath: PairingFileStore.prepareURL().path)
+    }
+
+    private var selectedKeepAliveMethod: KeepAliveMethod {
+        KeepAliveMethod(rawValue: keepAliveMethodRaw) ?? KeepAliveMethod.defaultMethod
     }
 
     private var overallReady: Bool {
@@ -84,9 +96,9 @@ struct SettingsView: View {
             return "内置本地回环隧道运行正常，可用于连接本机并模拟定位。"
         }
         if builtInVPN.isLoopbackReachable {
-            return "已检测到外部回环（如 StosVPN 或代理回环规则）可用，无需启动内置 VPN。"
+            return "已检测到外部回环（如 Clash Mi / StosVPN / 代理回环规则）可用，已自动跳过内置 VPN。"
         }
-        return "启动内置本地回环服务或开启外部回环 VPN 后即可进行位置模拟。"
+        return "启动内置本地回环服务，或开启第三方回环 VPN 后即可进行位置模拟。"
     }
 
     var body: some View {
@@ -98,6 +110,7 @@ struct SettingsView: View {
                     settingsSection(title: "连接与服务") {
                         pairingFileCard
                         locationServiceCard
+                        ddiCard
                     }
 
                     settingsSection(title: "后台保活") {
@@ -120,6 +133,9 @@ struct SettingsView: View {
             .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.large)
+            .navigationDestination(isPresented: $showOnDevicePairing) {
+                OnDevicePairingView(service: pairingService)
+            }
             .task {
                 await refreshLoopbackStatus()
             }
@@ -135,7 +151,10 @@ struct SettingsView: View {
 
                 do {
                     try PairingFileStore.importFromPicker(url, fileManager: .default)
+                    JITEnableContext.shared.invalidateTunnel()
+                    reset_location_simulation_connection()
                     DispatchQueue.main.async {
+                        pairingRefreshToken = UUID()
                         isImportingFile = true
                         importProgress = 0.0
                         showPairingFileMessage = false
@@ -149,6 +168,7 @@ struct SettingsView: View {
                                 timer.invalidate()
                                 isImportingFile = false
                                 showPairingFileMessage = true
+                                NotificationCenter.default.post(name: .pairingFileImported, object: nil)
                             }
                         }
                     }
@@ -158,15 +178,42 @@ struct SettingsView: View {
                         startTunnelInBackground()
                     }
                 } catch {
-                    break
+                    showAlert(title: "导入失败", message: error.localizedDescription, showOk: true)
                 }
             case .failure:
                 break
             }
         }
+        .confirmationDialog(
+            "确定移除当前配对文件？",
+            isPresented: $showDeletePairingConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("移除配对文件", role: .destructive) {
+                do {
+                    try PairingFileStore.remove()
+                    pairingRefreshToken = UUID()
+                    showPairingFileMessage = false
+                } catch {
+                    showAlert(title: "移除失败", message: error.localizedDescription, showOk: true)
+                }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("移除后将自动停止当前位置模拟，需重新配对或导入文件才能继续使用。")
+        }
         .overlay { if isImportingFile { importBusyOverlay } }
-        .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("ShowPairingFilePicker"))) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: .showPairingFilePicker)) { _ in
             isShowingPairingFilePicker = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .showOnDevicePairing)) { _ in
+            showOnDevicePairing = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .pairingFileImported)) { _ in
+            pairingRefreshToken = UUID()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .pairingFileRemoved)) { _ in
+            pairingRefreshToken = UUID()
         }
     }
 
@@ -220,7 +267,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("设备配对文件")
                         .font(.headline)
-                    Text(hasPairingFile ? "已导入，可用于建立本地设备隧道。" : "尚未导入配对文件，请先导入。")
+                    Text(hasPairingFile ? "已导入，可用于建立本地设备隧道。" : "尚未导入配对文件，请配对或导入。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -239,15 +286,28 @@ struct SettingsView: View {
                     .foregroundStyle(.green)
             }
 
+            // 本机免电脑配对入口（iOS 27+）
+            Button {
+                showOnDevicePairing = true
+            } label: {
+                Label(
+                    DeviceConnectionContext.isOnDevicePairingSupported ? "本机免电脑配对（iOS 27+）" : "本机配对说明",
+                    systemImage: "iphone.radiowaves.left.and.right"
+                )
+                .font(.subheadline.weight(.semibold))
+                .frame(maxWidth: .infinity)
+            }
+            .nativePrimaryButton(tint: .blue, controlSize: .regular)
+
             HStack(spacing: 10) {
                 Button {
                     isShowingPairingFilePicker = true
                 } label: {
-                    Label(hasPairingFile ? "重新导入" : "导入配对文件", systemImage: "doc.badge.plus")
+                    Label(hasPairingFile ? "重新导入" : "导入文件", systemImage: "doc.badge.plus")
                         .font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity)
                 }
-                .nativePrimaryButton(tint: .blue, controlSize: .regular)
+                .nativeSecondaryButton(tint: .blue, controlSize: .regular)
 
                 if hasPairingFile {
                     ShareLink(item: PairingFileStore.prepareURL()) {
@@ -255,6 +315,14 @@ struct SettingsView: View {
                             .font(.subheadline.weight(.semibold))
                     }
                     .nativeSecondaryButton(tint: .blue, controlSize: .regular)
+
+                    Button(role: .destructive) {
+                        showDeletePairingConfirm = true
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .nativeSecondaryButton(tint: .red, controlSize: .regular)
                 }
             }
         }
@@ -300,7 +368,7 @@ struct SettingsView: View {
                     Button(role: .destructive) {
                         builtInVPN.stop()
                     } label: {
-                        Label("断开定位服务", systemImage: "lock.slash")
+                        Label("断开内置服务", systemImage: "lock.slash")
                             .font(.subheadline.weight(.semibold))
                             .frame(maxWidth: .infinity)
                     }
@@ -351,57 +419,170 @@ struct SettingsView: View {
                     .disabled(isCheckingLoopback || isConnectingVPN)
                 }
             }
+
+            DisclosureGroup("高级连接与端口", isExpanded: $showAdvancedConnection) {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("最近端口")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text(RemotePairingPortResolver.lastAttemptDescription)
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                    }
+
+                    HStack(spacing: 8) {
+                        Text("手动端口")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        TextField("留空自动发现（默认回退 49152）", text: $remotePairingPort)
+                            .keyboardType(.numberPad)
+                            .font(.caption.monospacedDigit())
+                            .textFieldStyle(.roundedBorder)
+                            .onChange(of: remotePairingPort) { _, newValue in
+                                let filtered = String(newValue.filter(\.isNumber).prefix(5))
+                                if filtered != newValue {
+                                    remotePairingPort = filtered
+                                }
+                                JITEnableContext.shared.invalidateTunnel()
+                                reset_location_simulation_connection()
+                            }
+                    }
+                }
+                .padding(.top, 8)
+            }
+            .font(.caption.weight(.medium))
+            .tint(.secondary)
         }
         .padding(16)
         .background(cardBackground)
     }
 
-    // MARK: - 后台保活卡
+    // MARK: - 开发者磁盘镜像（DDI）卡
+
+    private var ddiCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 12) {
+                iconBadge(
+                    systemName: mountingProgress.isMounted ? "externaldrive.fill.badge.checkmark" : "externaldrive.fill",
+                    color: mountingProgress.isMounted ? .green : .purple
+                )
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("开发者磁盘镜像（DDI）")
+                        .font(.headline)
+                    Text(mountingProgress.statusMessage)
+                        .font(.caption)
+                        .foregroundStyle(mountingProgress.lastErrorMessage != nil ? .orange : .secondary)
+                        .lineLimit(2)
+                }
+
+                Spacer(minLength: 6)
+
+                if mountingProgress.isMounting {
+                    ProgressView()
+                        .controlSize(.small)
+                } else {
+                    statusTag(
+                        text: mountingProgress.isMounted ? "已挂载" : "按需挂载",
+                        color: mountingProgress.isMounted ? .green : .secondary
+                    )
+                }
+            }
+
+            Text("重启设备或升级系统后会自动按需检测并挂载对应版本的 DDI（支持 iOS 17–26.3 及 26.4+ Cryptex）。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: 10) {
+                Button {
+                    Task {
+                        if !JITEnableContext.shared.isConnected {
+                            _ = await builtInVPN.ensureConnected()
+                            try? await Task.detached {
+                                try JITEnableContext.shared.startTunnel()
+                            }.value
+                        }
+                        mountingProgress.mountIfNeeded(silentOnError: false)
+                    }
+                } label: {
+                    Label("检测 / 挂载", systemImage: "arrow.triangle.2.circlepath")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                }
+                .nativeSecondaryButton(tint: .blue, controlSize: .regular)
+                .disabled(mountingProgress.isMounting || !hasPairingFile)
+
+                Button {
+                    Task {
+                        await mountingProgress.redownloadAndMount()
+                    }
+                } label: {
+                    Label("重下镜像", systemImage: "arrow.down.circle")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .nativeSecondaryButton(tint: .purple, controlSize: .regular)
+                .disabled(mountingProgress.isMounting)
+            }
+        }
+        .padding(16)
+        .background(cardBackground)
+    }
+
+    // MARK: - 后台保活卡（按需启停 + 灵动岛）
 
     private var backgroundKeepAliveCard: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                iconBadge(systemName: "speaker.wave.2.fill", color: .indigo)
-                Toggle(isOn: $keepAliveAudio) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("静音音频")
-                            .font(.subheadline.weight(.medium))
-                        Text("播放无声频让 iOS 持续保留应用在后台运行。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(KeepAliveMethod.allCases.enumerated()), id: \.element.id) { index, method in
+                let isAvailable = method != .liveActivities || KeepAliveLiveActivity.isAvailable
+                let isSelected = selectedKeepAliveMethod == method
+
+                Button {
+                    guard isAvailable else { return }
+                    KeepAliveMethod.select(method)
+                    keepAliveMethodRaw = KeepAliveMethod.current.rawValue
+                } label: {
+                    HStack(spacing: 12) {
+                        iconBadge(
+                            systemName: method.systemImage,
+                            color: method == .liveActivities ? .blue : (method == .silentAudio ? .indigo : .teal)
+                        )
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(method.title)
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(isAvailable ? .primary : .secondary)
+                                if method == .liveActivities && !isAvailable {
+                                    Text("需在系统开启实时活动")
+                                        .font(.caption2)
+                                        .foregroundStyle(.orange)
+                                }
+                            }
+                            Text(method.description)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.leading)
+                        }
+                        Spacer(minLength: 8)
+                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                            .font(.title3)
+                            .foregroundStyle(isSelected ? .blue : .secondary.opacity(0.45))
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 13)
+                    .contentShape(Rectangle())
                 }
-                .tint(.blue)
-                .onChange(of: keepAliveAudio) { _, enabled in
-                    if enabled { BackgroundAudioManager.shared.start() }
-                    else { BackgroundAudioManager.shared.stop() }
+                .buttonStyle(.plain)
+                .disabled(!isAvailable)
+
+                if index < KeepAliveMethod.allCases.count - 1 {
+                    Divider()
+                        .padding(.leading, 62)
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 13)
-
-            Divider()
-                .padding(.leading, 62)
-
-            HStack(spacing: 12) {
-                iconBadge(systemName: "location.fill", color: .blue)
-                Toggle(isOn: $keepAliveLocation) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("后台定位")
-                            .font(.subheadline.weight(.medium))
-                        Text("在需要保持活动时使用低精度定位维持后台运行。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .tint(.blue)
-                .onChange(of: keepAliveLocation) { _, enabled in
-                    if enabled { BackgroundLocationManager.shared.start() }
-                    else { BackgroundLocationManager.shared.stop() }
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 13)
         }
         .background(cardBackground)
     }
@@ -410,7 +591,7 @@ struct SettingsView: View {
 
     private var helpLinksCard: some View {
         VStack(spacing: 0) {
-            Link(destination: URL(string: "https://github.com/StephenDev0/StikDebug-Guide/blob/main/pairing_file.md")!) {
+            Link(destination: URL(string: "https://github.com/StikDebug/StikDebug-Guide/blob/main/pairing_file.md")!) {
                 HStack(spacing: 12) {
                     iconBadge(systemName: "book.closed.fill", color: .teal)
                     VStack(alignment: .leading, spacing: 2) {

@@ -5,6 +5,7 @@
 //  Created by Stephen on 11/3/25.
 //
 
+import Combine
 import SwiftUI
 import MapKit
 import Network
@@ -23,11 +24,6 @@ private struct CoordinateSnapshot: Equatable {
     var coordinate: CLLocationCoordinate2D {
         CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
     }
-}
-
-private final class ResendFailureCounter {
-    var count = 0
-    var reconnectInProgress = false
 }
 
 private struct RouteSearchSelection {
@@ -50,11 +46,6 @@ private enum RouteSimulationDefaults {
     static let pathSamplingDistance: CLLocationDistance = 10
     static let playbackTickInterval: TimeInterval = 0.5
     static let minimumSpeedMetersPerSecond: CLLocationSpeed = 1.0
-}
-
-private struct RoutePlaybackSample {
-    let coordinate: CLLocationCoordinate2D
-    let delayFromPrevious: TimeInterval
 }
 
 private struct NavigationSearchPin {
@@ -535,15 +526,6 @@ private struct SystemCompassView: UIViewRepresentable {
 }
 
 struct LocationSimulationView: View {
-    // Serial queue: the location simulation helpers share process-wide state, so
-    // serialising all calls avoids handle lifetime races.
-    private static let locationQueue = DispatchQueue(label: "com.stik.location-sim",
-                                                     qos: .userInitiated)
-    private static let activeSimulationLatitudeKey = "activeSimulationLatitude"
-    private static let activeSimulationLongitudeKey = "activeSimulationLongitude"
-    private static let activeSimulationTitleKey = "activeSimulationTitle"
-    private static let activeSimulationSubtitleKey = "activeSimulationSubtitle"
-
     @Binding var showBookmarks: Bool
     @Binding var showRouteSearch: Bool
     @Binding var searchRequested: Bool
@@ -570,16 +552,15 @@ struct LocationSimulationView: View {
     @State private var isPendingRealLocationRecenter = false
     @StateObject private var headingProvider = MapHeadingProvider()
 
-    @State private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
-    @State private var resendTimer: Timer?
+    @StateObject private var simSession = LocationSimulationSession.shared
     @State private var routeLoadTask: Task<Void, Never>?
-    @State private var routePlaybackTask: Task<Void, Never>?
     @State private var isBusy = false
     @State private var isLoadingRoute = false
     @State private var showAlert = false
     @State private var showCellularNetworkWarning = false
     @State private var alertTitle = ""
     @State private var alertMessage = ""
+    @State private var alertSuggestsRepairing = false
 
     @State private var searchText = ""
     @StateObject private var searchCompleter = LocationSearchCompleter()
@@ -590,8 +571,6 @@ struct LocationSimulationView: View {
     @State private var routeEndSelection: RouteSearchSelection?
     @State private var routePlan: RouteSimulationPlan?
     @State private var routePlaybackSamples: [RoutePlaybackSample] = []
-    @State private var routePlaybackCoordinate: CLLocationCoordinate2D?
-    @State private var simulatedCoordinate: CLLocationCoordinate2D?
     @State private var routeRequestID = UUID()
 
     // Roam 风格选点卡片、多模式路线、手绘路线与就绪状态
@@ -606,7 +585,6 @@ struct LocationSimulationView: View {
     @State private var isDrawingManualRoute = false
     @State private var manualRoutePoints: [CLLocationCoordinate2D] = []
     @State private var isManualRoute = false
-    @State private var isRoutePaused = false
     @State private var showReadinessSheet = false
     @State private var isRefreshingReadiness = false
     @State private var mapKeyboardHeight: CGFloat = 0
@@ -824,12 +802,24 @@ struct LocationSimulationView: View {
         routeEndSelection?.coordinate
     }
 
+    private var simulatedCoordinate: CLLocationCoordinate2D? {
+        simSession.simulatedCoordinate
+    }
+
+    private var routePlaybackCoordinate: CLLocationCoordinate2D? {
+        simSession.routePlaybackCoordinate
+    }
+
+    private var isRoutePaused: Bool {
+        simSession.isRoutePaused
+    }
+
     private var hasActiveSimulation: Bool {
-        simulatedCoordinate != nil || routePlaybackTask != nil
+        simSession.hasActiveSimulation
     }
 
     private var isRouteRunning: Bool {
-        routePlaybackTask != nil
+        simSession.isRouteRunning
     }
 
     private var isCellularBlockingSimulation: Bool {
@@ -1031,7 +1021,21 @@ struct LocationSimulationView: View {
         mapStack
             .toolbar(.hidden, for: .navigationBar)
             .alert(alertTitle, isPresented: $showAlert) {
-                Button("确定", role: .cancel) { }
+                if alertSuggestsRepairing {
+                    Button(DeviceConnectionContext.isOnDevicePairingSupported ? "本机重新配对" : "重新导入文件") {
+                        alertSuggestsRepairing = false
+                        if DeviceConnectionContext.isOnDevicePairingSupported {
+                            NotificationCenter.default.post(name: .showOnDevicePairing, object: nil)
+                        } else {
+                            NotificationCenter.default.post(name: .showPairingFilePicker, object: nil)
+                        }
+                    }
+                    Button("取消", role: .cancel) {
+                        alertSuggestsRepairing = false
+                    }
+                } else {
+                    Button("确定", role: .cancel) { }
+                }
             } message: {
                 Text(alertMessage)
             }
@@ -1089,16 +1093,22 @@ struct LocationSimulationView: View {
                 }
             }
             .onDisappear {
+                // 切往「设置」等其他 Tab 时仅停止本页指南针与未完成的路线搜索，
+                // 不再中断全局会话中正在运行的路线导航与后台保活。
                 headingProvider.stop()
                 routeLoadTask?.cancel()
                 routeLoadTask = nil
-                if isRouteRunning {
-                    cancelRoutePlayback(resetMarker: false)
-                }
-                if backgroundTaskID != .invalid {
-                    BackgroundLocationManager.shared.requestStop()
-                }
-                endBackgroundTask()
+            }
+            .onReceive(simSession.$lastStoppedCoordinateForRecenter.compactMap { $0 }) { clearedCoord in
+                simSession.lastStoppedCoordinateForRecenter = nil
+                centerOnActualLocationAfterClearing(clearedSimulated: clearedCoord)
+            }
+            .onReceive(simSession.$lastAsyncError.compactMap { $0 }) { err in
+                simSession.lastAsyncError = nil
+                alertSuggestsRepairing = false
+                alertTitle = err.title
+                alertMessage = err.message
+                showAlert = true
             }
     }
 
@@ -1577,8 +1587,6 @@ struct LocationSimulationView: View {
         isManualRoute = false
         isDrawingManualRoute = false
         manualRoutePoints.removeAll()
-        isRoutePaused = false
-        routePlaybackCoordinate = nil
         routePlan = nil
         routeStartSelection = nil
         routeEndSelection = nil
@@ -1805,7 +1813,7 @@ struct LocationSimulationView: View {
             },
             onTogglePause: {
                 playButtonHaptic()
-                isRoutePaused.toggle()
+                simSession.toggleRoutePaused()
             },
             onStop: {
                 playButtonHaptic()
@@ -1827,19 +1835,19 @@ struct LocationSimulationView: View {
             lastRealLocation = headingProvider.userLocation ?? lastRealLocation
         }
 
+        let placeTitle = effectiveSelectedPlaceTitle
+        let placeSubtitle = selectedPlaceSubtitle
+
         Task { @MainActor in
             guard await ensureLocationServiceConnected() else { return }
             runLocationCommand(
-                errorTitle: "模拟失败",
-                errorMessage: { code in
-                    "无法模拟位置（错误 \(code)）。请确认设备已连接且 DDI 已挂载。"
-                },
                 operation: { locationUpdateCode(for: coord) }
             ) {
-                routePlaybackCoordinate = nil
-                beginBackgroundTask()
-                startResendLoop(with: coord)
-                BackgroundLocationManager.shared.requestStart()
+                simSession.startPointSimulation(
+                    at: coord,
+                    title: placeTitle,
+                    subtitle: placeSubtitle
+                )
                 showAirplaneModeSuccessIfNeeded()
             }
         }
@@ -1847,7 +1855,7 @@ struct LocationSimulationView: View {
 
     private func simulateRoute() {
         guard pairingExists,
-              routePlan != nil,
+              let plan = routePlan,
               let firstCoordinate = routePlaybackSamples.first?.coordinate,
               !isBusy,
               !isRouteRunning else {
@@ -1860,23 +1868,21 @@ struct LocationSimulationView: View {
             lastRealLocation = headingProvider.userLocation ?? lastRealLocation
         }
 
+        let samples = routePlaybackSamples
+        let destinationTitle = routeEndSelection?.title ?? effectiveSelectedPlaceTitle
+
         Task { @MainActor in
             guard await ensureLocationServiceConnected() else { return }
-            stopResendLoop()
-            cancelRoutePlayback(resetMarker: false)
+            navigationSearchPin = nil
             runLocationCommand(
-                errorTitle: "路线模拟失败",
-                errorMessage: { code in
-                    "无法开始路线模拟（错误 \(code)）。请确认设备已连接且虚拟定位服务正在运行。"
-                },
                 operation: { locationUpdateCode(for: firstCoordinate) }
             ) {
-                beginBackgroundTask()
-                BackgroundLocationManager.shared.requestStart()
-                simulatedCoordinate = firstCoordinate
-                persistActiveSimulation(firstCoordinate)
-                routePlaybackCoordinate = firstCoordinate
-                startRoutePlayback()
+                simSession.startRouteSimulation(
+                    samples: samples,
+                    distance: plan.distance,
+                    duration: plan.expectedTravelTime,
+                    destinationTitle: destinationTitle
+                )
                 showAirplaneModeSuccessIfNeeded()
             }
         }
@@ -1884,6 +1890,7 @@ struct LocationSimulationView: View {
 
     private func showAirplaneModeSuccessIfNeeded() {
         guard isLikelyAirplaneMode else { return }
+        alertSuggestsRepairing = false
         alertTitle = "定位修改成功"
         alertMessage = "已成功修改定位，请关闭飞行模式。"
         showAlert = true
@@ -1898,21 +1905,28 @@ struct LocationSimulationView: View {
     }
 
     private func runLocationCommand(
-        errorTitle: String,
-        errorMessage: @escaping (Int32) -> String,
         operation: @escaping () -> Int32,
         onSuccess: @escaping () -> Void
     ) {
         isBusy = true
-        Self.locationQueue.async {
+        LocationSimulationCommandQueue.shared.async {
             let code = operation()
+            let lastError = LocationSimulationDiagnosticsStore.lastError
             DispatchQueue.main.async {
                 isBusy = false
                 if code == 0 {
                     onSuccess()
                 } else {
-                    alertTitle = errorTitle
-                    alertMessage = errorMessage(code)
+                    let diagnosis = ConnectionDiagnostics.diagnoseLocationError(
+                        code: code,
+                        lastError: lastError
+                    )
+                    if diagnosis.suggestsMountDDI {
+                        MountingProgress.shared.mountIfNeeded(silentOnError: true)
+                    }
+                    alertSuggestsRepairing = diagnosis.suggestsRepairing
+                    alertTitle = diagnosis.title
+                    alertMessage = "\(diagnosis.message)\n（错误码：\(code)）"
                     showAlert = true
                 }
             }
@@ -1929,6 +1943,7 @@ struct LocationSimulationView: View {
             return true
         }
 
+        alertSuggestsRepairing = false
         alertTitle = "定位服务未连接"
         alertMessage = "虚拟定位服务当前未连接且回环不可达，请先在设置中连接定位服务或开启外部回环后再开始模拟。"
         showAlert = true
@@ -1937,148 +1952,55 @@ struct LocationSimulationView: View {
 
     private func clear() {
         guard pairingExists, !isBusy else { return }
-        let clearedSimulated = simulatedCoordinate ?? routePlaybackCoordinate
         routeLoadTask?.cancel()
         routeLoadTask = nil
         isLoadingRoute = false
         isManualRoute = false
         isDrawingManualRoute = false
         manualRoutePoints.removeAll()
-        isRoutePaused = false
-        cancelRoutePlayback(resetMarker: true)
-        runLocationCommand(
-            errorTitle: "清除失败",
-            errorMessage: { code in "无法清除模拟位置（错误 \(code)）。" },
-            operation: {
-                let code = clear_simulated_location()
-                // 12 = nothing was simulated; treat as success.
-                return code == 12 ? 0 : code
-            }
-        ) {
-            stopResendTimer()
-            simulatedCoordinate = nil
-            clearPersistedActiveSimulation()
-            centerOnActualLocationAfterClearing(clearedSimulated: clearedSimulated)
-            endBackgroundTask()
-            BackgroundLocationManager.shared.requestStop()
-        }
-    }
+        navigationSearchPin = nil
+        isBusy = true
 
-    private func beginBackgroundTask() {
-        guard backgroundTaskID == .invalid else { return }
-        backgroundTaskID = UIApplication.shared.beginBackgroundTask { endBackgroundTask() }
-    }
-
-    private func endBackgroundTask() {
-        guard backgroundTaskID != .invalid else { return }
-        UIApplication.shared.endBackgroundTask(backgroundTaskID)
-        backgroundTaskID = .invalid
-    }
-
-    private func startResendLoop(with coordinate: CLLocationCoordinate2D) {
-        simulatedCoordinate = coordinate
-        persistActiveSimulation(coordinate)
-        resendTimer?.invalidate()
-        let failures = ResendFailureCounter()
-        resendTimer = Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { _ in
-            guard let simulatedCoordinate = self.simulatedCoordinate else { return }
-            Self.locationQueue.async {
-                let code = self.locationUpdateCode(for: simulatedCoordinate)
-                if code == 0 {
-                    failures.count = 0
-                } else {
-                    failures.count += 1
-                    if failures.count == 3, !failures.reconnectInProgress {
-                        failures.reconnectInProgress = true
-                        Task.detached(priority: .userInitiated) {
-                            _ = await BuiltInVPNManager.shared.ensureConnected()
-                            try? JITEnableContext.shared.ensureTunnel()
-                            DispatchQueue.main.async {
-                                failures.reconnectInProgress = false
-                                self.alertTitle = "模拟连接中断"
-                                self.alertMessage = "定位服务(VPN)已断开，已尝试自动重连，若仍失败请到设置中手动连接。"
-                                self.showAlert = true
-                            }
-                        }
-                    }
+        Task { @MainActor in
+            let result = await simSession.stopSimulation()
+            isBusy = false
+            if result.code == 0 {
+                // lastStoppedCoordinateForRecenter 回调会在存在模拟点时触发回位；
+                // 若此前无坐标，也确保回到蓝点。
+                if result.clearedCoordinate == nil {
+                    centerOnActualLocationAfterClearing(clearedSimulated: nil)
                 }
+            } else {
+                alertSuggestsRepairing = false
+                alertTitle = "清除失败"
+                alertMessage = "无法清除模拟位置（错误 \(result.code)）。"
+                showAlert = true
             }
         }
-    }
-
-    private func stopResendLoop() {
-        stopResendTimer()
-        simulatedCoordinate = nil
-        clearPersistedActiveSimulation()
-    }
-
-    private func stopResendTimer() {
-        resendTimer?.invalidate()
-        resendTimer = nil
-    }
-
-    private func persistActiveSimulation(_ coordinate: CLLocationCoordinate2D) {
-        let defaults = UserDefaults.standard
-        defaults.set(coordinate.latitude, forKey: Self.activeSimulationLatitudeKey)
-        defaults.set(coordinate.longitude, forKey: Self.activeSimulationLongitudeKey)
-        if !selectedPlaceTitle.isEmpty {
-            defaults.set(selectedPlaceTitle, forKey: Self.activeSimulationTitleKey)
-        }
-        if !selectedPlaceSubtitle.isEmpty {
-            defaults.set(selectedPlaceSubtitle, forKey: Self.activeSimulationSubtitleKey)
-        }
-    }
-
-    private func clearPersistedActiveSimulation() {
-        let defaults = UserDefaults.standard
-        defaults.removeObject(forKey: Self.activeSimulationLatitudeKey)
-        defaults.removeObject(forKey: Self.activeSimulationLongitudeKey)
-        defaults.removeObject(forKey: Self.activeSimulationTitleKey)
-        defaults.removeObject(forKey: Self.activeSimulationSubtitleKey)
     }
 
     private func restoreActiveSimulationState() {
-        let defaults = UserDefaults.standard
-        guard defaults.object(forKey: Self.activeSimulationLatitudeKey) != nil,
-              defaults.object(forKey: Self.activeSimulationLongitudeKey) != nil else {
-            return
-        }
-        guard pairingExists else {
-            clearPersistedActiveSimulation()
+        guard let restored = simSession.restorePersistedStateIfNeeded(
+            isCellularBlocking: isCellularBlockingSimulation
+        ) else {
             return
         }
 
-        let restoredCoordinate = CLLocationCoordinate2D(
-            latitude: defaults.double(forKey: Self.activeSimulationLatitudeKey),
-            longitude: defaults.double(forKey: Self.activeSimulationLongitudeKey)
-        )
-        let savedTitle = defaults.string(forKey: Self.activeSimulationTitleKey) ?? ""
-        let savedSubtitle = defaults.string(forKey: Self.activeSimulationSubtitleKey) ?? ""
-
-        simulatedCoordinate = restoredCoordinate
         let hadCoordinate = (coordinate != nil)
-        coordinate = coordinate ?? restoredCoordinate
+        coordinate = coordinate ?? restored.coordinate
         if !hadCoordinate || selectedPlaceTitle.isEmpty {
-            if !savedTitle.isEmpty {
-                selectedPlaceTitle = savedTitle
-                selectedPlaceSubtitle = savedSubtitle
+            if !restored.title.isEmpty {
+                selectedPlaceTitle = restored.title
+                selectedPlaceSubtitle = restored.subtitle
             } else {
-                resolvePlaceName(for: restoredCoordinate)
+                resolvePlaceName(for: restored.coordinate)
             }
-        }
-        if resendTimer == nil && !isCellularBlockingSimulation {
-            startResendLoop(with: restoredCoordinate)
         }
     }
 
     private func cancelRoutePlayback(resetMarker: Bool) {
-        routePlaybackTask?.cancel()
-        routePlaybackTask = nil
-        isRoutePaused = false
         navigationSearchPin = nil
-        if resetMarker {
-            routePlaybackCoordinate = nil
-        }
+        simSession.cancelRouteOnly(resetMarker: resetMarker)
     }
 
     private func applySelection(
@@ -2131,8 +2053,8 @@ struct LocationSimulationView: View {
                     self.isResolvingPlaceName = false
                     self.selectedPlaceTitle = amapPlace.title
                     self.selectedPlaceSubtitle = amapPlace.subtitle
-                    if self.isSelectedPointCurrentlySimulated, let sim = self.simulatedCoordinate {
-                        self.persistActiveSimulation(sim)
+                    if self.isSelectedPointCurrentlySimulated {
+                        self.simSession.updatePointTitle(self.selectedPlaceTitle, subtitle: self.selectedPlaceSubtitle)
                     }
                 }
                 return
@@ -2170,8 +2092,8 @@ struct LocationSimulationView: View {
                         self.selectedPlaceTitle = primaryName
                     }
                     self.selectedPlaceSubtitle = subtitleParts.joined(separator: " ")
-                    if self.isSelectedPointCurrentlySimulated, let sim = self.simulatedCoordinate {
-                        self.persistActiveSimulation(sim)
+                    if self.isSelectedPointCurrentlySimulated {
+                        self.simSession.updatePointTitle(self.selectedPlaceTitle, subtitle: self.selectedPlaceSubtitle)
                     }
                 }
             }
@@ -2286,12 +2208,11 @@ struct LocationSimulationView: View {
         routeStartSelection = nil
         routeEndSelection = nil
         routePlaybackSamples = []
-        routePlaybackCoordinate = nil
+        simSession.cancelRouteOnly(resetMarker: true)
         isLoadingRoute = false
         isManualRoute = false
         isDrawingManualRoute = false
         manualRoutePoints.removeAll()
-        isRoutePaused = false
     }
 
     private func refreshRoute() {
@@ -2457,88 +2378,12 @@ struct LocationSimulationView: View {
         }
     }
 
-    private func startRoutePlayback() {
-        isRoutePaused = false
-        routePlaybackTask = Task {
-            var lastSuccessfulCoordinate = routePlaybackSamples.first?.coordinate
-
-            for sample in routePlaybackSamples.dropFirst() {
-                try? await Task.sleep(for: .seconds(sample.delayFromPrevious))
-                guard !Task.isCancelled else { return }
-
-                // 支持导航中途暂停：原地保活直到用户点击继续
-                var pauseTicks = 0
-                while await MainActor.run(body: { self.isRoutePaused }) {
-                    guard !Task.isCancelled else { return }
-                    try? await Task.sleep(for: .milliseconds(300))
-                    pauseTicks += 1
-                    if pauseTicks >= 12, let holdCoord = lastSuccessfulCoordinate {
-                        pauseTicks = 0
-                        _ = await sendLocationUpdate(for: holdCoord)
-                    }
-                }
-                guard !Task.isCancelled else { return }
-
-                let code = await sendLocationUpdate(for: sample.coordinate)
-                guard code == 0 else {
-                    await MainActor.run {
-                        routePlaybackTask = nil
-                        isRoutePaused = false
-                        routePlaybackCoordinate = lastSuccessfulCoordinate
-                        if let lastSuccessfulCoordinate {
-                            startResendLoop(with: lastSuccessfulCoordinate)
-                        }
-                        alertTitle = "路线模拟失败"
-                        alertMessage = "无法继续路线模拟（错误 \(code)）。"
-                        showAlert = true
-                    }
-                    return
-                }
-
-                lastSuccessfulCoordinate = sample.coordinate
-                await MainActor.run {
-                    routePlaybackCoordinate = sample.coordinate
-                    simulatedCoordinate = sample.coordinate
-                }
-            }
-
-            await MainActor.run {
-                routePlaybackTask = nil
-                isRoutePaused = false
-                if let lastSuccessfulCoordinate {
-                    routePlaybackCoordinate = lastSuccessfulCoordinate
-                    startResendLoop(with: lastSuccessfulCoordinate)
-                }
-            }
-        }
-    }
-
-    private func sendLocationUpdate(for coordinate: CLLocationCoordinate2D) async -> Int32 {
-        await withCheckedContinuation { continuation in
-            let lock = NSLock()
-            var resumed = false
-            func resumeOnce(_ value: Int32) {
-                lock.lock()
-                defer { lock.unlock() }
-                guard !resumed else { return }
-                resumed = true
-                continuation.resume(returning: value)
-            }
-            Self.locationQueue.async {
-                resumeOnce(self.locationUpdateCode(for: coordinate))
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 10) {
-                resumeOnce(-2)
-            }
-        }
-    }
-
     private func locationUpdateCode(for coordinate: CLLocationCoordinate2D) -> Int32 {
-        // Apple MapKit returns GCJ-02 coordinates in mainland China, but the
-        // iOS location-simulation service expects WGS-84.  Convert here so
-        // the simulated position matches the pin the user dropped on the map.
-        let corrected = ChinaCoordinateConverter.gcj02ToWGS84Exact(coordinate)
-        return simulate_location(deviceIP, corrected.latitude, corrected.longitude, pairingFilePath)
+        LocationSimulationSession.sendSingleLocationUpdate(
+            coordinate: coordinate,
+            deviceIP: deviceIP,
+            pairingFilePath: pairingFilePath
+        )
     }
 
 #if targetEnvironment(simulator)
@@ -2559,10 +2404,10 @@ struct LocationSimulationView: View {
         case "restored":
             // 模拟退出重进且未保存旧 title：检验自动反地理编码出中文位置名称
             let defaults = UserDefaults.standard
-            defaults.set(sampleCoord.latitude, forKey: Self.activeSimulationLatitudeKey)
-            defaults.set(sampleCoord.longitude, forKey: Self.activeSimulationLongitudeKey)
-            defaults.removeObject(forKey: Self.activeSimulationTitleKey)
-            defaults.removeObject(forKey: Self.activeSimulationSubtitleKey)
+            defaults.set(sampleCoord.latitude, forKey: "activeSimulationLatitude")
+            defaults.set(sampleCoord.longitude, forKey: "activeSimulationLongitude")
+            defaults.removeObject(forKey: "activeSimulationTitle")
+            defaults.removeObject(forKey: "activeSimulationSubtitle")
             coordinate = nil
             selectedPlaceTitle = ""
             selectedPlaceSubtitle = ""

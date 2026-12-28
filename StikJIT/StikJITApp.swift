@@ -10,13 +10,13 @@ import SwiftUI
 import idevice
 #endif
 
-// Register default settings before the app starts
 private func registerDefaults() {
     UserDefaults.standard.register(defaults: [
         "keepAliveAudio": true,
         "keepAliveLocation": true
     ])
     UserDefaults.standard.removeObject(forKey: "customTargetIP")
+    KeepAliveMethod.migrateSelection()
 }
 
 // MARK: - Main App
@@ -31,12 +31,15 @@ struct HeartbeatApp: App {
 
     init() {
         registerDefaults()
-        if UserDefaults.standard.bool(forKey: "keepAliveAudio") {
-            BackgroundAudioManager.shared.start()
-        }
+        IdeviceLogFileManager.shared.prepareForLogging()
+        KeepAliveLiveActivity.endActiveSessions()
+
         let fixSelector = NSSelectorFromString("fix_initForOpeningContentTypes:asCopy:")
-        if let fixMethod  = class_getInstanceMethod(UIDocumentPickerViewController.self, fixSelector),
-           let origMethod = class_getInstanceMethod(UIDocumentPickerViewController.self, #selector(UIDocumentPickerViewController.init(forOpeningContentTypes:asCopy:))) {
+        if let fixMethod = class_getInstanceMethod(UIDocumentPickerViewController.self, fixSelector),
+           let origMethod = class_getInstanceMethod(
+               UIDocumentPickerViewController.self,
+               #selector(UIDocumentPickerViewController.init(forOpeningContentTypes:asCopy:))
+           ) {
             method_exchangeImplementations(origMethod, fixMethod)
         }
     }
@@ -60,6 +63,7 @@ struct HeartbeatApp: App {
             MainTabView()
                 .task {
                     _ = await BuiltInVPNManager.shared.ensureConnected()
+                    startTunnelInBackground(showErrorUI: false)
                 }
                 .onChange(of: scenePhase) { _, newPhase in
                     handleScenePhaseChange(newPhase)
@@ -77,7 +81,10 @@ func isPairing() -> Bool {
     let pairingpath = PairingFileStore.prepareURL().path
     var pairingFile: OpaquePointer?
     let err = rp_pairing_file_read(pairingpath, &pairingFile)
-    if err != nil { return false }
+    if let err {
+        idevice_error_free(err)
+        return false
+    }
     rp_pairing_file_free(pairingFile)
     return true
 #endif
@@ -117,37 +124,45 @@ func startTunnelInBackground(showErrorUI: Bool = true) {
             }
 
             try JITEnableContext.shared.startTunnel()
-            LogManager.shared.addInfoLog("隧道连接成功")
+            LogManager.shared.addInfoLog("隧道连接成功（\(RemotePairingPortResolver.lastAttemptDescription)）")
             pubTunnelConnected = true
+            Task { @MainActor in
+                MountingProgress.shared.mountIfNeeded(silentOnError: true)
+            }
+        } catch is CancellationError {
+            return
         } catch {
-            let err2 = error as NSError
-            let code = err2.code
+            let nsError = error as NSError
+            let code = nsError.code
             LogManager.shared.addErrorLog("\(error.localizedDescription) (Code: \(code))")
             guard showErrorUI else { return }
-            DispatchQueue.main.async {
-                if code == -9 {
-                    do {
-                        try PairingFileStore.remove()
-                        LogManager.shared.addInfoLog("已移除无效配对文件")
-                    } catch {
-                        LogManager.shared.addErrorLog("移除无效配对文件失败：\(error.localizedDescription)")
-                    }
 
+            let diagnosis = ConnectionDiagnostics.diagnose(nsError)
+            DispatchQueue.main.async {
+                if diagnosis.suggestsRepairing {
+                    // 不再误删原配对文件，仅提示用户通过本机免电脑配对或重新导入替换。
+                    let primaryTitle = DeviceConnectionContext.isOnDevicePairingSupported ? "本机重新配对" : "重新导入文件"
                     showAlert(
-                        title: "配对文件无效",
-                        message: "配对文件无效或已过期，请选择新的配对文件。",
-                        showOk: true,
-                        showTryAgain: false,
-                        primaryButtonText: "选择新文件"
-                    ) { _ in
-                        NotificationCenter.default.post(name: NSNotification.Name("ShowPairingFilePicker"), object: nil)
+                        title: diagnosis.title,
+                        message: diagnosis.message,
+                        showOk: false,
+                        showTryAgain: true,
+                        primaryButtonText: primaryTitle
+                    ) { confirmed in
+                        guard confirmed else { return }
+                        if DeviceConnectionContext.isOnDevicePairingSupported {
+                            NotificationCenter.default.post(name: .showOnDevicePairing, object: nil)
+                        } else {
+                            NotificationCenter.default.post(name: .showPairingFilePicker, object: nil)
+                        }
                     }
                 } else {
                     showAlert(
-                        title: "连接错误",
-                        message: "\(error.localizedDescription)\n\n请确认虚拟定位服务已连接，并且设备可访问。若当前有其它 VPN、代理或 DNS 防护工具正在运行，请先断开后重试。",
+                        title: diagnosis.title,
+                        message: diagnosis.message,
                         showOk: false,
-                        showTryAgain: true
+                        showTryAgain: true,
+                        primaryButtonText: "重试"
                     ) { shouldTryAgain in
                         if shouldTryAgain {
                             DispatchQueue.main.async {
@@ -163,7 +178,14 @@ func startTunnelInBackground(showErrorUI: Bool = true) {
 
 // MARK: - Alert Helper
 
-public func showAlert(title: String, message: String, showOk: Bool, showTryAgain: Bool = false, primaryButtonText: String? = nil, completion: ((Bool) -> Void)? = nil) {
+public func showAlert(
+    title: String,
+    message: String,
+    showOk: Bool,
+    showTryAgain: Bool = false,
+    primaryButtonText: String? = nil,
+    completion: ((Bool) -> Void)? = nil
+) {
     DispatchQueue.main.async {
         guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
               let rootViewController = scene.windows.first?.rootViewController else {
@@ -184,7 +206,7 @@ public func showAlert(title: String, message: String, showOk: Bool, showTryAgain
                 completion?(true)
             })
         } else {
-             alert.addAction(UIAlertAction(title: "确定", style: .default) { _ in
+            alert.addAction(UIAlertAction(title: "确定", style: .default) { _ in
                 completion?(true)
             })
         }
