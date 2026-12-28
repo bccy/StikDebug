@@ -2766,9 +2766,11 @@ private struct RouteSearchSheet: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
             keyboardHeight = 0
-            if focusedField == nil {
-                selectedDetent = activeResults.isEmpty ? compactIdleDetent : expandedResultsDetent
+            // 交互式下拉收键盘时 focusedField 可能滞后，收到隐藏通知直接同步退出焦点并保持有结果高档位
+            if focusedField != nil {
+                focusedField = nil
             }
+            selectedDetent = activeResults.isEmpty ? compactIdleDetent : expandedResultsDetent
         }
         .onAppear {
             if let start = startSelection, (start.address?.isEmpty ?? true) {
@@ -2802,8 +2804,8 @@ private struct RouteSearchSheet: View {
 
     private var expandedResultsDetent: PresentationDetent {
         let screenHeight = availableScreenHeight()
-        // 封顶 62% 屏高（最高 540pt）：留出约 260pt 独立滚动结果区，同时稳稳保持液态玻璃不转实心背景
-        return .height(min(screenHeight * 0.62, 540))
+        // 有结果收起键盘时与键盘态顶边齐平（最高 68% 屏高 / 620pt），不拉低且仍保持液态玻璃不转实心
+        return .height(min(screenHeight * 0.68, 620))
     }
 
     private var availableDetents: Set<PresentationDetent> {
