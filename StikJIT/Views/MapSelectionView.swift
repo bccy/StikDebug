@@ -2595,7 +2595,6 @@ private struct RouteSearchSheet: View {
     @State private var isEditingKeyboard = true
     @State private var pendingFocusRequestID = UUID()
     @State private var showBookmarkPicker = false
-    @State private var selectedDetent: PresentationDetent = .height(360)
 
     init(
         initialStart: RouteSearchSelection?,
@@ -2741,10 +2740,9 @@ private struct RouteSearchSheet: View {
                 }
             }
         }
-        // 纯原生双态液态玻璃高度（绝不包含 .large）：
-        // 弹键盘时锁定 ~38% 屏高（顶边落在「就绪」胶囊下方，不顶高、不变实心）；
-        // 收起键盘且有结果时展开至 ~68% 屏高（不压低）；键盘态 detents 集合只含低档位，彻底禁止 UIKit 自动升格撞顶
-        .presentationDetents(availableDetents, selection: $selectedDetent)
+        // 纯原生单一动态高度（不绑定 selection，彻底规避单元素集合切档位被 SwiftUI 钳制在 375pt 的问题）：
+        // 弹键盘时锁定 38% 屏高（不遮「就绪」胶囊）；收键盘且有结果时无条件展到 68% 屏高（约 7~8 行结果）
+        .presentationDetents([.height(currentSheetHeight)])
         .presentationDragIndicator(.visible)
         .sheet(isPresented: $showBookmarkPicker) {
             bookmarkPickerSheet
@@ -2753,15 +2751,9 @@ private struct RouteSearchSheet: View {
             if let newValue {
                 lastFocusedField = newValue
                 isEditingKeyboard = true
-                selectedDetent = keyboardDetent
             } else {
                 isEditingKeyboard = false
-                selectedDetent = activeResults.isEmpty ? keyboardDetent : expandedResultsDetent
             }
-        }
-        .onChange(of: activeResults.isEmpty) { _, isEmpty in
-            guard !isEditingKeyboard && focusedField == nil else { return }
-            selectedDetent = isEmpty ? keyboardDetent : expandedResultsDetent
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
             pendingFocusRequestID = UUID()
@@ -2769,7 +2761,6 @@ private struct RouteSearchSheet: View {
             if focusedField != nil {
                 focusedField = nil
             }
-            selectedDetent = activeResults.isEmpty ? keyboardDetent : expandedResultsDetent
         }
         .onAppear {
             if let start = startSelection, (start.address?.isEmpty ?? true) {
@@ -2778,7 +2769,6 @@ private struct RouteSearchSheet: View {
             if let end = endSelection, (end.address?.isEmpty ?? true) {
                 resolveAddress(for: end.coordinate, field: .end)
             }
-            selectedDetent = keyboardDetent
             if startSelection == nil {
                 isEditingKeyboard = true
                 focusedField = .start
@@ -2792,37 +2782,37 @@ private struct RouteSearchSheet: View {
     }
 
     /// 键盘弹出态恒定高度：占屏约 38%（340~375pt），不随键盘微调抖动；叠加键盘后顶边约在屏高 78%，不遮挡「就绪」胶囊且常驻 3+ 行结果
-    private var keyboardDetent: PresentationDetent {
+    private var keyboardDetentHeight: CGFloat {
         let screenHeight = UIScreen.main.bounds.height
-        return .height(min(max(screenHeight * 0.38, 340), 375))
+        return min(max(screenHeight * 0.38, 340), 375)
     }
 
     /// 收起键盘浏览结果态高度：占屏约 68%（540~640pt），宽敞展示 7~8 行结果且保持液态玻璃不转实心
-    private var expandedResultsDetent: PresentationDetent {
+    private var expandedResultsDetentHeight: CGFloat {
         let screenHeight = UIScreen.main.bounds.height
-        return .height(min(max(screenHeight * 0.68, 540), 640))
+        return min(max(screenHeight * 0.68, 540), 640)
     }
 
-    private var availableDetents: Set<PresentationDetent> {
-        if isEditingKeyboard || focusedField != nil || activeResults.isEmpty {
-            return [keyboardDetent]
+    /// 唯一驱动高度：以 isEditingKeyboard 为唯一真值，收键盘瞬间立即切到 68% 屏高，绝不滞后或被钳制
+    private var currentSheetHeight: CGFloat {
+        if isEditingKeyboard || activeResults.isEmpty {
+            return keyboardDetentHeight
         }
-        return [expandedResultsDetent]
+        return expandedResultsDetentHeight
     }
 
     private var needsPreFocusShrink: Bool {
-        !isEditingKeyboard && focusedField == nil && selectedDetent == expandedResultsDetent
+        !isEditingKeyboard && !activeResults.isEmpty
     }
 
-    private func focusFieldSafely(_ field: RouteSearchField) {
-        let wasExpanded = (selectedDetent == expandedResultsDetent)
+    private func focusFieldSafely(_ field: RouteSearchField, forceShrinkDelay: Bool = false) {
+        let wasExpanded = forceShrinkDelay || (!isEditingKeyboard && !activeResults.isEmpty)
         lastFocusedField = field
         isEditingKeyboard = true
-        selectedDetent = keyboardDetent
         let requestID = UUID()
         pendingFocusRequestID = requestID
         if wasExpanded {
-            // 先把 detents 集合收敛为唯一低档位并等 Sheet 落位，再触发获焦弹键盘，彻底杜绝二次点击撞顶变实心
+            // 先把原生 Sheet 高度从 68% 缩回 38% 并等落位，再触发获焦弹键盘，彻底杜绝二次点击撞顶变实心
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
                 guard pendingFocusRequestID == requestID, isEditingKeyboard else { return }
                 focusedField = field
@@ -2936,12 +2926,13 @@ private struct RouteSearchSheet: View {
             errorMessage = "暂时无法获取当前定位，请检查定位权限。"
             return
         }
+        let wasExpanded = !isEditingKeyboard && !activeResults.isEmpty
         startQuery = "当前位置"
         startSelection = RouteSearchSelection(title: "当前位置", coordinate: location, address: nil)
         startCompleter.results = []
         errorMessage = nil
         resolveAddress(for: location, field: .start)
-        focusFieldSafely(.end)
+        focusFieldSafely(.end, forceShrinkDelay: wasExpanded)
     }
 
     private func applyBookmarkAsEnd(_ bookmark: LocationBookmark) {
@@ -3098,11 +3089,12 @@ private struct RouteSearchSheet: View {
 
                 switch field {
                 case .start:
+                    let wasExpanded = !isEditingKeyboard && !activeResults.isEmpty
                     isResolvingStartAddress = false
                     startSelection = selection
                     startQuery = title
                     startCompleter.results = []
-                    focusFieldSafely(.end)
+                    focusFieldSafely(.end, forceShrinkDelay: wasExpanded)
                 case .end:
                     isResolvingEndAddress = false
                     endSelection = selection
@@ -3110,7 +3102,6 @@ private struct RouteSearchSheet: View {
                     endCompleter.results = []
                     isEditingKeyboard = false
                     focusedField = nil
-                    selectedDetent = keyboardDetent
                 }
             }
         }
