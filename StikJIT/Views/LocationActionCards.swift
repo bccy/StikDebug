@@ -359,6 +359,10 @@ struct ReadinessDetailSheet: View {
                     }
                 }
             }
+            .listStyle(.insetGrouped)
+            .listSectionSpacing(.compact)
+            .contentMargins(.top, 4, for: .scrollContent)
+            .scrollContentBackground(.hidden)
             .navigationTitle("连接与就绪状态")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

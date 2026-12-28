@@ -1465,8 +1465,19 @@ struct LocationSimulationView: View {
                 NotificationCenter.default.post(name: NSNotification.Name("ShowPairingFilePicker"), object: nil)
             }
         )
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.height(readinessSheetHeight)])
         .presentationDragIndicator(.visible)
+    }
+
+    private var readinessSheetHeight: CGFloat {
+        let loopbackOK = builtInVPN.status == .connected || builtInVPN.isLoopbackReachable
+        var actionCount = 1 // 重新检测状态
+        if !pairingExists { actionCount += 1 }
+        if !loopbackOK { actionCount += 1 }
+        // 单一固定玻璃高度（不放 .large），确保一屏展示全部信息且始终维持液态玻璃不转实心背景
+        let desiredHeight: CGFloat = 456 + CGFloat(actionCount) * 48
+        let maxGlassHeight = availableScreenHeight() * 0.72
+        return min(desiredHeight, maxGlassHeight)
     }
 
     private func refreshReadinessStatus() {
@@ -2936,11 +2947,10 @@ private struct RouteSearchSheet: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
                     }
-                    .listStyle(.plain)
-                    .contentMargins(.top, 0, for: .scrollContent)
+                    .listStyle(.insetGrouped)
+                    .contentMargins(.top, 4, for: .scrollContent)
                     .scrollContentBackground(.hidden)
                 }
             }
@@ -3080,7 +3090,6 @@ struct BookmarksView: View {
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .listRowBackground(Color.clear)
                             .listRowSeparator(.hidden)
                             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                                 Button(role: .destructive) {
@@ -3088,21 +3097,20 @@ struct BookmarksView: View {
                                         onDelete(IndexSet(integer: index))
                                     }
                                 } label: {
-                                    Image(systemName: "trash")
+                                    Label("删除", systemImage: "trash")
                                 }
 
                                 Button {
                                     beginEdit(bookmark)
                                 } label: {
-                                    Image(systemName: "pencil")
-                                        .font(.system(size: 18, weight: .semibold))
+                                    Label("编辑", systemImage: "pencil")
                                 }
                                 .tint(.blue)
                             }
                         }
                     }
-                    .listStyle(.plain)
-                    .contentMargins(.top, 0, for: .scrollContent)
+                    .listStyle(.insetGrouped)
+                    .contentMargins(.top, 4, for: .scrollContent)
                     .scrollContentBackground(.hidden)
                 }
             }
