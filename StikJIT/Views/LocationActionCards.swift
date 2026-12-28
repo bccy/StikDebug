@@ -961,6 +961,7 @@ struct RouteControlCard: View {
                     Button(role: .destructive, action: onStop) {
                         Label("停止", systemImage: "stop.fill")
                             .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
                     }
                     .nativeSecondaryButton(tint: .red, controlSize: .large)
                     .disabled(isBusy)
@@ -970,12 +971,15 @@ struct RouteControlCard: View {
                     Button(action: onTogglePause) {
                         Label(isRoutePaused ? "继续" : "暂停", systemImage: isRoutePaused ? "play.fill" : "pause.fill")
                             .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
                     }
                     .nativeSecondaryButton(controlSize: .large)
 
                     Button(action: {}) {
-                        Label(isRoutePaused ? "导航已暂停" : "正在模拟导航", systemImage: isRoutePaused ? "pause.circle.fill" : "location.north.fill")
+                        Label(isRoutePaused ? "已暂停" : "正在导航", systemImage: isRoutePaused ? "pause.circle.fill" : "location.north.fill")
                             .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                             .frame(maxWidth: .infinity)
                     }
                     .nativePrimaryButton(tint: isRoutePaused ? .orange : .green, controlSize: .large)

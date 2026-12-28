@@ -68,11 +68,6 @@ struct KeepAliveWidget: Widget {
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(accentBlue)
                         .lineLimit(1)
-                } else if context.state.work == .location {
-                    Text("模拟中")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(accentBlue)
-                        .lineLimit(1)
                 }
             } minimal: {
                 workIcon(context)

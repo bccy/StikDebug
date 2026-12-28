@@ -581,7 +581,7 @@ struct LocationSimulationView: View {
     @State private var isSelectedCardCollapsed = false
     @State private var isRouteSectionExpanded = false
     @State private var clearedSimulatedCoordinateForFilter: CLLocationCoordinate2D?
-    @State private var selectedTravelMode: RouteTravelMode = .walking
+    @State private var selectedTravelMode: RouteTravelMode = .driving
     @State private var isDrawingManualRoute = false
     @State private var manualRoutePoints: [CLLocationCoordinate2D] = []
     @State private var isManualRoute = false
@@ -2917,6 +2917,7 @@ struct BookmarksView: View {
                             }
                             .buttonStyle(.plain)
                             .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
                             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                                 Button(role: .destructive) {
                                     if let index = bookmarks.firstIndex(where: { $0.id == bookmark.id }) {
