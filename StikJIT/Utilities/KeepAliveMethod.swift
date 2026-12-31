@@ -10,12 +10,22 @@ enum KeepAliveMethod: String, CaseIterable, Identifiable {
     case silentAudio
 
     static let storageKey = "keepAliveMethod"
+    static let backgroundLocationEnabledKey = "keepAliveLocation"
+    static let silentAudioEnabledKey = "keepAliveAudio"
+    private static let dualMigrationKey = "keepAliveDualMigratedV1"
 
     var id: String { rawValue }
 
+    var storageKeyForToggle: String {
+        switch self {
+        case .backgroundLocation: return Self.backgroundLocationEnabledKey
+        case .silentAudio: return Self.silentAudioEnabledKey
+        }
+    }
+
     var title: String {
         switch self {
-        case .backgroundLocation: return "后台定位（推荐）"
+        case .backgroundLocation: return "后台定位"
         case .silentAudio: return "静音音频"
         }
     }
@@ -23,9 +33,9 @@ enum KeepAliveMethod: String, CaseIterable, Identifiable {
     var description: String {
         switch self {
         case .backgroundLocation:
-            return "需始终定位"
+            return "低精度定位保活"
         case .silentAudio:
-            return "免定位权限"
+            return "无声混音保活"
         }
     }
 
@@ -36,13 +46,19 @@ enum KeepAliveMethod: String, CaseIterable, Identifiable {
         }
     }
 
-    static var defaultMethod: Self {
-        .silentAudio
+    static var isBackgroundLocationEnabled: Bool {
+        UserDefaults.standard.object(forKey: backgroundLocationEnabledKey) as? Bool ?? true
     }
 
-    static var current: Self {
-        UserDefaults.standard.string(forKey: storageKey)
-            .flatMap(Self.init(rawValue:)) ?? defaultMethod
+    static var isSilentAudioEnabled: Bool {
+        UserDefaults.standard.object(forKey: silentAudioEnabledKey) as? Bool ?? true
+    }
+
+    static func isEnabled(_ method: Self) -> Bool {
+        switch method {
+        case .backgroundLocation: return isBackgroundLocationEnabled
+        case .silentAudio: return isSilentAudioEnabled
+        }
     }
 
     static func migrateSelection() {
@@ -51,32 +67,37 @@ enum KeepAliveMethod: String, CaseIterable, Identifiable {
             defaults.set(true, forKey: KeepAliveLiveActivity.enabledStorageKey)
         }
 
-        if let stored = defaults.string(forKey: storageKey) {
-            if stored == "liveActivities" {
+        // 从旧单选模式升级到「后台定位 + 静音音频」默认双保活（仅迁移一次，后续尊重用户手动开关）
+        if !defaults.bool(forKey: dualMigrationKey) {
+            if defaults.string(forKey: storageKey) == "liveActivities" {
                 defaults.set(true, forKey: KeepAliveLiveActivity.enabledStorageKey)
-                defaults.set(Self.silentAudio.rawValue, forKey: storageKey)
-                return
             }
-            if Self(rawValue: stored) != nil {
-                return
-            }
+            defaults.set(true, forKey: backgroundLocationEnabledKey)
+            defaults.set(true, forKey: silentAudioEnabledKey)
+            defaults.set(true, forKey: dualMigrationKey)
+            return
         }
 
-        let audioWasEnabled = defaults.object(forKey: "keepAliveAudio") as? Bool ?? true
-        let locationWasEnabled = defaults.object(forKey: "keepAliveLocation") as? Bool ?? true
-        let method: Self = (!audioWasEnabled && locationWasEnabled) ? .backgroundLocation : .silentAudio
-        defaults.set(method.rawValue, forKey: storageKey)
+        if defaults.object(forKey: backgroundLocationEnabledKey) == nil {
+            defaults.set(true, forKey: backgroundLocationEnabledKey)
+        }
+        if defaults.object(forKey: silentAudioEnabledKey) == nil {
+            defaults.set(true, forKey: silentAudioEnabledKey)
+        }
     }
 
-    static func select(_ method: Self) {
-        let previous = current
-        guard method != previous else { return }
-        UserDefaults.standard.set(method.rawValue, forKey: storageKey)
+    static func setEnabled(_ enabled: Bool, for method: Self) {
+        let defaults = UserDefaults.standard
+        defaults.set(enabled, forKey: method.storageKeyForToggle)
 
-        BackgroundAudioManager.shared.configurationDidChange()
-        if method == .backgroundLocation {
+        if method == .backgroundLocation && enabled {
             BackgroundLocationManager.shared.requestAuthorizationIfNeeded()
         }
+        BackgroundAudioManager.shared.configurationDidChange()
         BackgroundLocationManager.shared.configurationDidChange()
+    }
+
+    static func toggle(_ method: Self) {
+        setEnabled(!isEnabled(method), for: method)
     }
 }

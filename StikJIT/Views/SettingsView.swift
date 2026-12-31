@@ -17,7 +17,8 @@ struct SettingsView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Binding var pendingAction: SettingsPendingAction?
 
-    @AppStorage(KeepAliveMethod.storageKey) private var keepAliveMethodRaw = KeepAliveMethod.defaultMethod.rawValue
+    @AppStorage(KeepAliveMethod.backgroundLocationEnabledKey) private var keepAliveLocationEnabled = true
+    @AppStorage(KeepAliveMethod.silentAudioEnabledKey) private var keepAliveAudioEnabled = true
     @AppStorage(KeepAliveLiveActivity.enabledStorageKey) private var liveActivitiesEnabled = true
     @AppStorage("cellularShortcutInstalled") private var hasInstalledCellularShortcut = false
 
@@ -48,8 +49,22 @@ struct SettingsView: View {
         return FileManager.default.fileExists(atPath: PairingFileStore.prepareURL().path)
     }
 
-    private var selectedKeepAliveMethod: KeepAliveMethod {
-        KeepAliveMethod(rawValue: keepAliveMethodRaw) ?? KeepAliveMethod.defaultMethod
+    private func isKeepAliveEnabled(_ method: KeepAliveMethod) -> Bool {
+        switch method {
+        case .backgroundLocation: return keepAliveLocationEnabled
+        case .silentAudio: return keepAliveAudioEnabled
+        }
+    }
+
+    private var keepAliveSummaryBadge: (text: String, color: Color) {
+        switch (keepAliveLocationEnabled, keepAliveAudioEnabled) {
+        case (true, true):
+            return ("双保活已开启", .green)
+        case (true, false), (false, true):
+            return ("单保活", .blue)
+        case (false, false):
+            return ("未开启", .orange)
+        }
     }
 
     private var vpnStatusText: String {
@@ -446,6 +461,19 @@ struct SettingsView: View {
             Divider()
                 .overlay(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06))
 
+            HStack(spacing: 6) {
+                Text("后台保活（可同时开启）")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 4)
+                Text(keepAliveSummaryBadge.text)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(keepAliveSummaryBadge.color)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 2.5)
+                    .background(keepAliveSummaryBadge.color.opacity(0.14), in: Capsule())
+            }
+
             HStack(spacing: 8) {
                 ForEach(KeepAliveMethod.allCases) { method in
                     keepAliveOptionTile(method)
@@ -488,40 +516,31 @@ struct SettingsView: View {
     }
 
     private func keepAliveOptionTile(_ method: KeepAliveMethod) -> some View {
-        let isSelected = selectedKeepAliveMethod == method
+        let isEnabled = isKeepAliveEnabled(method)
         let accentColor: Color = method == .backgroundLocation ? .teal : .indigo
-        let shortTitle = method == .backgroundLocation ? "后台定位" : "静音音频"
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
 
         return Button {
             withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                KeepAliveMethod.select(method)
-                keepAliveMethodRaw = KeepAliveMethod.current.rawValue
+                KeepAliveMethod.toggle(method)
+                keepAliveLocationEnabled = KeepAliveMethod.isBackgroundLocationEnabled
+                keepAliveAudioEnabled = KeepAliveMethod.isSilentAudioEnabled
             }
         } label: {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
                     Image(systemName: method.systemImage)
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(isSelected ? accentColor : .secondary)
-
-                    if method == .backgroundLocation {
-                        Text("推荐")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(accentColor)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(accentColor.opacity(0.16), in: Capsule())
-                    }
+                        .foregroundStyle(isEnabled ? accentColor : .secondary)
 
                     Spacer(minLength: 4)
 
-                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    Image(systemName: isEnabled ? "checkmark.circle.fill" : "circle")
                         .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(isSelected ? Color.blue : Color.secondary.opacity(0.4))
+                        .foregroundStyle(isEnabled ? accentColor : Color.secondary.opacity(0.4))
                 }
 
-                Text(shortTitle)
+                Text(method.title)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
@@ -535,17 +554,17 @@ struct SettingsView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 shape.fill(
-                    isSelected
-                        ? Color.blue.opacity(colorScheme == .dark ? 0.18 : 0.12)
+                    isEnabled
+                        ? accentColor.opacity(colorScheme == .dark ? 0.20 : 0.12)
                         : Color.primary.opacity(colorScheme == .dark ? 0.05 : 0.035)
                 )
             )
             .overlay(
                 shape.strokeBorder(
-                    isSelected
-                        ? Color.blue.opacity(0.75)
+                    isEnabled
+                        ? accentColor.opacity(0.75)
                         : Color.primary.opacity(colorScheme == .dark ? 0.09 : 0.07),
-                    lineWidth: isSelected ? 1.2 : 0.75
+                    lineWidth: isEnabled ? 1.2 : 0.75
                 )
             )
             .contentShape(shape)

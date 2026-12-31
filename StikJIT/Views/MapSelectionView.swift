@@ -1573,7 +1573,7 @@ struct LocationSimulationView: View {
 
     private var settingsSheetHeight: CGFloat {
         // 单一固定液态玻璃高度（不放 .large），紧凑贴合卡片内容并保持半透明玻璃不转实心背景
-        min(554, availableScreenHeight() * 0.72)
+        min(580, availableScreenHeight() * 0.74)
     }
 
     private func presentSettings(

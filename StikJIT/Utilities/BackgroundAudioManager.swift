@@ -14,15 +14,8 @@ final class BackgroundAudioManager {
     private var isRunning = false
     private var activityCount = 0
     private var healthCheckTimer: Timer?
-    private var isInBackground = UIApplication.shared.applicationState == .background
 
     private init() {
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(didEnterBackground(_:)),
-            name: UIApplication.didEnterBackgroundNotification,
-            object: nil
-        )
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(willEnterForeground(_:)),
@@ -37,28 +30,50 @@ final class BackgroundAudioManager {
         )
         NotificationCenter.default.addObserver(
             self,
+            selector: #selector(handleRouteChange),
+            name: AVAudioSession.routeChangeNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
             selector: #selector(handleMediaServicesReset),
             name: AVAudioSession.mediaServicesWereResetNotification,
             object: nil
         )
     }
 
+    private func performOnMain(_ block: @escaping () -> Void) {
+        if Thread.isMainThread {
+            block()
+        } else {
+            DispatchQueue.main.async(execute: block)
+        }
+    }
+
     func configurationDidChange() {
-        refreshRunningState()
+        performOnMain {
+            self.refreshRunningState()
+        }
     }
 
     func requestStart() {
-        activityCount += 1
-        refreshRunningState()
+        performOnMain {
+            self.activityCount += 1
+            self.refreshRunningState()
+        }
     }
 
     func requestStop() {
-        activityCount = max(activityCount - 1, 0)
-        refreshRunningState()
+        performOnMain {
+            self.activityCount = max(self.activityCount - 1, 0)
+            self.refreshRunningState()
+        }
     }
 
     private func refreshRunningState() {
-        let shouldRun = isInBackground && activityCount > 0 && KeepAliveMethod.current == .silentAudio
+        // 只要存在活跃模拟/配对任务且开关打开，就在前台提前激活并全程保持，
+        // 避免切后台后才激活 AVAudioSession 被系统拒绝。
+        let shouldRun = activityCount > 0 && KeepAliveMethod.isEnabled(.silentAudio)
         guard shouldRun != isRunning else {
             if shouldRun {
                 recoverIfNeeded()
@@ -79,14 +94,12 @@ final class BackgroundAudioManager {
         }
     }
 
-    @objc private func didEnterBackground(_ notification: Notification) {
-        isInBackground = true
-        refreshRunningState()
-    }
-
     @objc private func willEnterForeground(_ notification: Notification) {
-        isInBackground = false
-        refreshRunningState()
+        performOnMain {
+            if self.isRunning {
+                self.recoverIfNeeded()
+            }
+        }
     }
 
     private func startEngine() {
@@ -121,6 +134,7 @@ final class BackgroundAudioManager {
     }
 
     private func startHealthCheck() {
+        healthCheckTimer?.invalidate()
         let timer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
             self?.recoverIfNeeded()
         }
@@ -131,31 +145,43 @@ final class BackgroundAudioManager {
     private func recoverIfNeeded() {
         guard isRunning, !engine.isRunning || !player.isPlaying else { return }
         do {
-            try AVAudioSession.sharedInstance().setActive(true)
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, options: .mixWithOthers)
+            try session.setActive(true)
             if !engine.isRunning {
                 try engine.start()
             }
-            player.play()
+            if !player.isPlaying {
+                player.play()
+            }
         } catch {
-            // 等待下次健康检查恢复
+            // 路由变化或硬件格式变更可能导致原引擎无法直接重启，尝试完整重建
+            startEngine()
         }
     }
 
     @objc private func handleInterruption(_ notification: Notification) {
         guard let typeValue = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
               let type = AVAudioSession.InterruptionType(rawValue: typeValue),
-              type == .ended,
-              isRunning else { return }
+              type == .ended else { return }
 
-        try? AVAudioSession.sharedInstance().setActive(true)
-        if !engine.isRunning { try? engine.start() }
-        player.play()
+        performOnMain {
+            guard self.isRunning else { return }
+            self.recoverIfNeeded()
+        }
+    }
+
+    @objc private func handleRouteChange(_ notification: Notification) {
+        performOnMain {
+            guard self.isRunning else { return }
+            self.recoverIfNeeded()
+        }
     }
 
     @objc private func handleMediaServicesReset() {
-        guard isRunning else { return }
-        engine = AVAudioEngine()
-        player = AVAudioPlayerNode()
-        startEngine()
+        performOnMain {
+            guard self.isRunning else { return }
+            self.startEngine()
+        }
     }
 }
